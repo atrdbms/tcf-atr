@@ -1105,8 +1105,7 @@ function pageData() {
       <hr style="border:0;border-top:1px solid var(--line);margin:14px 0">
       <p class="hint">Export every module as CSV files using the Google Sheet column names.</p>
       <div class="actions">${TABLES.map(t => `<button class="btn small" data-csv="${t}">${esc(SHEET_TABS[t])} CSV</button>`).join('')}</div>
-      <hr style="border:0;border-top:1px solid var(--line);margin:14px 0">
-      <div class="actions"><button class="btn danger" id="reset">Reset to sheet snapshot (${esc(SEED.snapshot)})</button></div></div>
+      </div>
   </div>
   <div class="card"><h3>Google Sheets sync (optional)</h3>
     <p class="hint">A small Google Apps Script, run under your Google account, connects the site to the six sheets. When it's connected, every save is written to the sheet automatically and the site loads the latest sheet data whenever it opens. The buttons below are only needed for a full reload (<b>Pull</b>) or to rewrite whole sheets after a bulk import or restore (<b>Push</b>).</p>
@@ -1127,7 +1126,6 @@ function pageData() {
   $('#bk').onclick = () => download(`TCF_ATR_backup_${todayISO()}.json`, JSON.stringify({ app: 'TCF-ATR', version: 1, exportedAt: new Date().toISOString(), db: DB }), 'application/json');
   $('#rs').onchange = e => { const f = e.target.files[0]; if (!f) return; f.text().then(txt => { try { const j = JSON.parse(txt); const d = j.db || j; if (!TABLES.every(t => Array.isArray(d[t]))) throw new Error('Not a TCF backup file'); confirmBox('Restore backup?', `This replaces all records in this browser with the backup from ${esc(j.exportedAt || 'the file')}.`, 'Restore', () => { DB = d; DB.meta = DB.meta || {}; saveDB(); render(); toast('Backup restored.'); }); } catch (er) { toast('Restore failed: ' + er.message, true); } }); };
   $$('[data-csv]').forEach(b => b.onclick = () => download(`TCF_${SHEET_TABS[b.dataset.csv].replace(/\s+/g, '_')}_${todayISO()}.csv`, '﻿' + toCSV(exportRows(b.dataset.csv, DB[b.dataset.csv], false))));
-  $('#reset').onclick = () => confirmBox('Reset all data?', 'This discards every change made in this browser and reloads the Google Sheets snapshot bundled with the site. Download a backup first if you need your changes.', 'Reset', () => { DB = seedDB(); try { localStorage.removeItem(CFG.storageKey); } catch { } invalidate(); render(); toast('Reset to the sheet snapshot.'); });
   $('#s_save').onclick = () => { const n = { ...syncCfg(), url: $('#s_url').value.trim(), token: $('#s_tok').value.trim() }; localStorage.setItem(CFG.syncKey, JSON.stringify(n)); toast('Connection saved. Loading the latest sheet data…'); autoPull(true); };
   $('#s_pull').onclick = () => confirmBox('Pull from Google Sheets?', 'All records in this browser will be replaced by what is in the Google Sheets now.', 'Pull now', sheetsPull, false);
   $('#s_push').onclick = () => confirmBox('Push to Google Sheets?', 'The six Google Sheets will be overwritten with the records in this browser. A backup copy of every tab is made first.', 'Push now', sheetsPush, false);
