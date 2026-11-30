@@ -16,6 +16,6 @@ Live site: https://atrdbms.github.io/tcf-atr/
 ### One-time setup
 1. At script.google.com, signed in as the owner of the six sheets, create a New project and paste `Code.gs`. Then set `TOKEN`.
 2. Choose Deploy → New deployment → Web app. Set Execute as to **Me** and Who has access to **Anyone**, then copy the `/exec` URL.
-3. Put the URL and token in `sheetsUrl` and `sheetsToken` near the top of `index.html`. This switches sync on for everyone. You can also enter them in the site under Data & sync, which only applies to that browser.
+3. Put the URL and token in `sheetsUrl` and `sheetsToken` near the top of `index.html`. This switches sync on for everyone. (The site no longer has a settings panel for this, so it is the only way.)
 
 The whole app is the single file `index.html`, with no build step.

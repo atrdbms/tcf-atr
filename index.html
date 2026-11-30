@@ -1068,33 +1068,10 @@ async function autoPull(force) {
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') autoPull(); });
 setInterval(() => { if (document.visibilityState === 'visible' && !$('.modal-bg')) autoPull(); }, 300000);
 window.addEventListener('online', () => flushQueue());
-async function sheetsPull() {
-  const c = syncCfg(); if (!c.url) return toast('Enter the Apps Script web app URL first.', true);
-  toast('Fetching from Google Sheets…');
-  try {
-    const res = await fetch(c.url + (c.url.includes('?') ? '&' : '?') + 'action=pull&token=' + encodeURIComponent(c.token || ''));
-    const j = await res.json(); if (!j.ok) throw new Error(j.error || 'Unknown error');
-    const order = ['activities', 'revenueItems', 'apo', 'expenditure', 'receipts', 'cheques']; const out = [];
-    order.forEach(t => { if (j.data[t]) { const r = importInto(t, j.data[t], 'replace'); out.push(`${SHEET_TABS[t]}: ${r.added}`); } });
-    saveDB(); render(); toast('Loaded from Google Sheets. ' + out.join(', '));
-  } catch (e) { toast('Pull failed: ' + e.message, true); }
-}
-async function sheetsPush() {
-  const c = syncCfg(); if (!c.url) return toast('Enter the Apps Script web app URL first.', true);
-  const data = {}; TABLES.forEach(t => data[t] = exportRows(t, DB[t], true));
-  toast('Sending to Google Sheets…');
-  try {
-    const res = await fetch(c.url, { method: 'POST', body: JSON.stringify({ action: 'push', token: c.token || '', data }) });
-    const j = await res.json(); if (!j.ok) throw new Error(j.error || 'Unknown error');
-    c.lastPush = new Date().toISOString(); localStorage.setItem(CFG.syncKey, JSON.stringify(c)); render();
-    toast('Google Sheets updated. A backup copy of each tab was kept in the sheet.');
-  } catch (e) { toast('Push failed: ' + e.message, true); }
-}
 function pageData() {
-  const c = syncCfg();
   let bytes = 0; try { bytes = (localStorage.getItem(CFG.storageKey) || '').length * 2; } catch { }
-  $('#main').innerHTML = `<div class="page-head"><div><h2>Data, backup &amp; Google Sheets</h2><p>Where your records are kept, how to back them up, and how to connect the site to your Google Sheets.</p></div></div>
-  <div class="notice info"><b>How records are stored.</b> ${syncCfg().url ? 'Automatic sync is <b>on</b>. Each record you save or delete is written straight to the Google Sheets, and the latest sheet data loads when the site opens and every few minutes after that. A copy is also kept in this browser, so you can keep working offline and changes are sent once you are back online.' : 'Automatic sync is <b>off</b>. Records are saved only in this web browser. Set up Google Sheets sync below so every computer shares the same data.'}</div>
+  $('#main').innerHTML = `<div class="page-head"><div><h2>Data &amp; backup</h2><p>Where your records are kept and how to back them up.</p></div></div>
+  <div class="notice info"><b>How records are stored.</b> ${syncCfg().url ? 'Automatic sync is <b>on</b>. Each record you save or delete is written straight to the Google Sheets, and the latest sheet data loads when the site opens and every few minutes after that. A copy is also kept in this browser, so you can keep working offline and changes are sent once you are back online.' : 'Automatic sync is <b>off</b>. Records are saved only in this web browser.'}</div>
   <div class="grid g2">
     <div class="card"><h3>Records in this browser</h3>
       <dl class="kv">${TABLES.map(t => `<dt>${esc(SHEET_TABS[t])}</dt><dd>${nf0.format(DB[t].length)}</dd>`).join('')}
@@ -1106,34 +1083,12 @@ function pageData() {
       <p class="hint">Export every module as CSV files using the Google Sheet column names.</p>
       <div class="actions">${TABLES.map(t => `<button class="btn small" data-csv="${t}">${esc(SHEET_TABS[t])} CSV</button>`).join('')}</div>
       </div>
-  </div>
-  <div class="card"><h3>Google Sheets sync (optional)</h3>
-    <p class="hint">A small Google Apps Script, run under your Google account, connects the site to the six sheets. When it's connected, every save is written to the sheet automatically and the site loads the latest sheet data whenever it opens. The buttons below are only needed for a full reload (<b>Pull</b>) or to rewrite whole sheets after a bulk import or restore (<b>Push</b>).</p>
-    <div class="form" style="margin-bottom:12px"><div class="f full"><label for="s_url">Apps Script web app URL</label><input id="s_url" placeholder="https://script.google.com/macros/s/…/exec" value="${esc(c.url || '')}"></div>
-      <div class="f"><label for="s_tok">Shared token (same as in the script)</label><input id="s_tok" value="${esc(c.token || '')}" autocomplete="off"></div>
-      <div class="f" style="justify-content:flex-end;align-items:flex-start"><button class="btn" id="s_save">Save connection</button></div></div>
-    <div class="actions"><button class="btn primary" id="s_pull">Pull from Google Sheets (replaces data in this browser)</button><button class="btn gold" id="s_push">Push to Google Sheets (overwrites sheets, keeps backup tabs)</button></div>
-    ${c.lastPush ? `<p class="hint" style="margin-top:8px">Last push: ${new Date(c.lastPush).toLocaleString('en-IN')}</p>` : ''}
-    <h3 style="margin-top:18px">One-time setup</h3>
-    <ol class="steps"><li>Open <a href="https://script.google.com/home" target="_blank" rel="noopener">script.google.com</a> while signed in to the Google account that owns the six sheets, and create a <b>New project</b>.</li>
-      <li>Paste the script below into <i>Code.gs</i>. Change <code>TOKEN</code> to a secret phrase of your own. The six sheet IDs are already filled in.</li>
-      <li>Click <b>Deploy → New deployment → Web app</b>. Set <i>Execute as</i> to <b>Me</b> and <i>Who has access</i> to <b>Anyone</b>. The token stops anyone else from reading or changing data. Authorise when asked.</li>
-      <li>Copy the web app URL ending in <code>/exec</code>, paste it above with the same token, then press <b>Save connection</b>. To switch sync on for every computer at once, put the URL and token in <code>sheetsUrl</code> / <code>sheetsToken</code> at the top of the script in <code>index.html</code>.</li>
-      <li>Press <b>Pull</b> to load the latest sheet data. After entering records, press <b>Push</b> to write them back. Each push first saves a dated backup copy of every tab.</li></ol>
-    <p class="hint">Push adds one extra column, <b>APO ID</b>, to the Expenditure sheet so each payment stays linked to its APO work. Receipts get a <b>Revenue Item ID</b> column in the same way. The APO <b>Fin</b> column keeps its existing “Rs<i>lakhs</i>” format.</p>
-    <div class="actions" style="margin-bottom:6px"><button class="btn small" id="cp">Copy script</button><button class="btn small" id="dl">Download Code.gs</button></div>
-    <pre class="code" id="gs">${esc(APPS_SCRIPT)}</pre></div>`;
+  </div>`;
   $('#bk').onclick = () => download(`TCF_ATR_backup_${todayISO()}.json`, JSON.stringify({ app: 'TCF-ATR', version: 1, exportedAt: new Date().toISOString(), db: DB }), 'application/json');
   $('#rs').onchange = e => { const f = e.target.files[0]; if (!f) return; f.text().then(txt => { try { const j = JSON.parse(txt); const d = j.db || j; if (!TABLES.every(t => Array.isArray(d[t]))) throw new Error('Not a TCF backup file'); confirmBox('Restore backup?', `This replaces all records in this browser with the backup from ${esc(j.exportedAt || 'the file')}.`, 'Restore', () => { DB = d; DB.meta = DB.meta || {}; saveDB(); render(); toast('Backup restored.'); }); } catch (er) { toast('Restore failed: ' + er.message, true); } }); };
   $$('[data-csv]').forEach(b => b.onclick = () => download(`TCF_${SHEET_TABS[b.dataset.csv].replace(/\s+/g, '_')}_${todayISO()}.csv`, '﻿' + toCSV(exportRows(b.dataset.csv, DB[b.dataset.csv], false))));
-  $('#s_save').onclick = () => { const n = { ...syncCfg(), url: $('#s_url').value.trim(), token: $('#s_tok').value.trim() }; localStorage.setItem(CFG.syncKey, JSON.stringify(n)); toast('Connection saved. Loading the latest sheet data…'); autoPull(true); };
-  $('#s_pull').onclick = () => confirmBox('Pull from Google Sheets?', 'All records in this browser will be replaced by what is in the Google Sheets now.', 'Pull now', sheetsPull, false);
-  $('#s_push').onclick = () => confirmBox('Push to Google Sheets?', 'The six Google Sheets will be overwritten with the records in this browser. A backup copy of every tab is made first.', 'Push now', sheetsPush, false);
-  $('#cp').onclick = () => navigator.clipboard?.writeText(APPS_SCRIPT).then(() => toast('Script copied.'), () => toast('Copy failed. Select the text and copy it.', true));
-  $('#dl').onclick = () => download('Code.gs', APPS_SCRIPT, 'text/plain');
 }
 
-const APPS_SCRIPT = "/**\n * TCF Scheme \u2013 Amrabad Tiger Reserve\n * Google Sheets sync for the TCF finance website.\n * Deploy: Deploy > New deployment > Web app (Execute as: Me, Who has access: Anyone).\n */\nconst TOKEN = 'atr-tcf-2026';   // must match the token entered on the website\n\nconst SHEETS = {\n  apo:          { id: '15QT66wIIJFqDNzHnRN4LzcXQdGV33sUphaGLBxuym3c', tab: 'APO' },\n  expenditure:  { id: '1UNxY_Z8896wg-vpiekG54xjDqgpAyZ-jQcdMUoPh4ck', tab: 'Expenditure' },\n  receipts:     { id: '1iF8TdiHyS5DlUNoB0gZZhc5IPqwcLOx-Lkfcc-8RSm0', tab: 'Sheet1' },\n  cheques:      { id: '1vMnB8Emik7lpqz9ky9SarVDyvTNVo94d9K3V8TwXQcU', tab: 'cheques' },\n  activities:   { id: '1nlClTyRfrTsOisQzIvBD_U3G63JUYIjNaCmcuMcyvVo', tab: 'activities' },\n  revenueItems: { id: '1Cc3MeWrpNVErpwOzzfPEiBQ74k5f3ZN1Oj8aJhL-Nng', tab: 'revenueactivities' },\n};\n\nfunction out_(o) {\n  return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);\n}\n\n/** Pull: returns every sheet as rows of displayed values (first row = headers). */\nfunction doGet(e) {\n  if ((e.parameter.token || '') !== TOKEN) return out_({ ok: false, error: 'Wrong token' });\n  const data = {};\n  Object.keys(SHEETS).forEach(function (k) {\n    const sh = SpreadsheetApp.openById(SHEETS[k].id).getSheetByName(SHEETS[k].tab);\n    data[k] = sh.getDataRange().getDisplayValues()\n      .filter(function (r) { return r.some(function (c) { return String(c).trim() !== ''; }); });\n  });\n  return out_({ ok: true, data: data });\n}\n\n/** Row-by-row changes sent automatically by the website on every save / delete. */\nfunction applyOps_(ops) {\n  const norm = function (s) { return String(s).trim().toLowerCase(); };\n  ops.forEach(function (o) {\n    const cfg = SHEETS[o.t];\n    if (!cfg) return;\n    const sh = SpreadsheetApp.openById(cfg.id).getSheetByName(cfg.tab);\n    const head = sh.getRange(1, 1, 1, Math.max(sh.getLastColumn(), 1)).getDisplayValues()[0].map(String);\n    const idCol = head.map(norm).findIndex(function (h) { return h === 'id' || h === 'id no'; });\n    if (idCol < 0) throw new Error('No ID column in ' + cfg.tab);\n    const last = sh.getLastRow();\n    const ids = last > 1 ? sh.getRange(2, idCol + 1, last - 1, 1).getDisplayValues().map(function (r) { return String(r[0]).trim(); }) : [];\n    const at = ids.indexOf(String(o.id).trim());\n    if (o.del) { if (at >= 0) sh.deleteRow(at + 2); return; }\n    o.headers.forEach(function (h) {           // add any new column (e.g. APO ID) to the header row\n      if (head.map(norm).indexOf(norm(h)) < 0) { head.push(h); sh.getRange(1, head.length).setValue(h); }\n    });\n    const keys = head.map(norm);\n    const row = at >= 0 ? sh.getRange(at + 2, 1, 1, head.length).getValues()[0] : head.map(function () { return ''; });\n    o.headers.forEach(function (h, i) { row[keys.indexOf(norm(h))] = o.row[i]; });\n    if (at >= 0) sh.getRange(at + 2, 1, 1, head.length).setValues([row]);\n    else sh.appendRow(row);\n  });\n}\n\n/** POST: action \"ops\" = automatic row changes; action \"push\" = back up each tab, then overwrite it. */\nfunction doPost(e) {\n  const body = JSON.parse(e.postData.contents);\n  if (body.token !== TOKEN) return out_({ ok: false, error: 'Wrong token' });\n  const lock = LockService.getScriptLock();\n  lock.waitLock(30000);\n  try {\n    if (body.action === 'ops') { applyOps_(body.ops || []); return out_({ ok: true }); }\n    const stamp = Utilities.formatDate(new Date(), 'Asia/Kolkata', 'yyyy-MM-dd HHmmss');\n    Object.keys(SHEETS).forEach(function (k) {\n      const rows = body.data[k];\n      if (!rows || !rows.length) return;\n      const ss = SpreadsheetApp.openById(SHEETS[k].id);\n      const sh = ss.getSheetByName(SHEETS[k].tab);\n      sh.copyTo(ss).setName(SHEETS[k].tab + ' backup ' + stamp);   // delete old backup tabs from time to time\n      const width = Math.max.apply(null, rows.map(function (r) { return r.length; }));\n      const values = rows.map(function (r) { const a = r.slice(); while (a.length < width) a.push(''); return a; });\n      sh.clearContents();\n      sh.getRange(1, 1, values.length, width).setValues(values);\n    });\n    return out_({ ok: true });\n  } finally {\n    lock.releaseLock();\n  }\n}\n";
 
 /* ======================= REPORTS ======================= */
 const REPORTS = [
