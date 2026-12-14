@@ -663,7 +663,7 @@ const MODS = {
       { k: '_bal', h: 'Balance', money: 1, sum: 1, calc: r => num(r.fin) - (spentMap().get(+r.id) || 0), signed: 1 },
       { k: '_util', h: 'Utilisation', calc: r => num(r.fin) ? (spentMap().get(+r.id) || 0) / num(r.fin) : 0, render: r => utilCell(spentMap().get(+r.id) || 0, num(r.fin)) },
     ],
-    defaults: () => ({ year: state('apo').f.year || fyOf(todayISO()), circle: CFG.circle, division: state('apo').f.division || '', unit: 'No' }),
+    defaults: () => ({ year: fyOf(todayISO()), circle: CFG.circle, division: state('apo').f.division || '', unit: 'No' }),
     hook(r, ch) {
       if (ch === 'division') r.district = CFG.divisions[r.division]?.district || r.district || '';
       if (ch === 'component') r.activity = '';
@@ -688,7 +688,7 @@ const MODS = {
       { k: 'soNo', h: 'SO No', cls: 'wrap' }, { k: 'voucherNo', h: 'Voucher No' },
       { k: 'voucherDate', h: 'Voucher date', date: 1 }, { k: 'qty', h: 'Qty', numc: 1 }, { k: 'fin', h: 'Amount (Fin)', money: 1, sum: 1 },
     ],
-    defaults: () => { const s = state('expenditure').f; const ay = uniq(DB.apo.map(a => a.year)).sort(); const cur = fyOf(todayISO()); return { year: s.year || (ay.includes(cur) ? cur : ay[ay.length - 1] || cur), division: s.division || '', month: monthOf(todayISO()), voucherDate: todayISO(), circle: CFG.circle }; },
+    defaults: () => { const s = state('expenditure').f; const ay = uniq(DB.apo.map(a => a.year)).sort(); const cur = fyOf(todayISO()); return { year: cur, division: s.division || '', month: monthOf(todayISO()), voucherDate: todayISO(), circle: CFG.circle }; },
     hook(r, ch) {
       if (ch === 'division' || ch === 'year') { const a = apoById(r.apoId); if (!a || a.division !== r.division || a.year !== r.year) r.apoId = null; const es = estById(r.estimateId); if (!es || es.division !== r.division || es.year !== r.year) r.estimateId = null; if (!rangesOf(r.division).includes(r.range)) r.range = ''; }
       if (ch === 'voucherDate' && r.voucherDate) { r.month = monthOf(r.voucherDate); }
