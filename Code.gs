@@ -1,15 +1,30 @@
 /**
  * TCF Scheme – Amrabad Tiger Reserve
- * Google Sheets sync for the TCF finance website.
- * Deploy: Deploy > New deployment > Web app (Execute as: Me, Who has access: Anyone).
+ * Google Sheets sync, logins and roles for the TCF finance website.
+ *
+ * Update an existing deployment (keeps the same /exec URL):
+ *   Deploy > Manage deployments > (pencil) Edit > Version: New version > Deploy.
+ * Execute as: Me. Who has access: Anyone. Approve the Google Drive permission when asked
+ * (needed to save uploaded PCCF approval letters).
  */
-const TOKEN = 'atr-tcf-2026';   // must match the token entered on the website
+const TOKEN = 'atr-tcf-2026';   // must match the token in the website
+
+/* Admin login. Change ADMIN_PASSWORD to your own password before deploying.
+   The Admin creates the Data entry and Technical logins on the website (Users & logins). */
+const ADMIN_USER = 'admin';
+const ADMIN_PASSWORD = 'CHANGE-THIS-PASSWORD';
+const SESSION_DAYS = 7;                                // a sign-in lasts this many days
+const LETTER_FOLDER = 'TCF PCCF approval letters';     // Drive folder for uploaded letters
+
+/* What each role may do. Data entry: add and edit. Technical: add, edit and delete. Admin: all, plus users. */
+const ROLES = { admin: { del: true, users: true }, technical: { del: true }, dataentry: {} };
 
 const SHEETS = {
   apo:          { id: '15QT66wIIJFqDNzHnRN4LzcXQdGV33sUphaGLBxuym3c', tab: 'APO' },
   expenditure:  { id: '1UNxY_Z8896wg-vpiekG54xjDqgpAyZ-jQcdMUoPh4ck', tab: 'Expenditure' },
   receipts:     { id: '1iF8TdiHyS5DlUNoB0gZZhc5IPqwcLOx-Lkfcc-8RSm0', tab: 'Sheet1' },
   cheques:      { id: '1vMnB8Emik7lpqz9ky9SarVDyvTNVo94d9K3V8TwXQcU', tab: 'cheques' },
+  estimates:    { id: '14eKCEe6QtaWvCCDtGhvaen9dQ1TepiBN-YML4pqYR4M', tab: 'Sheet1' },
   activities:   { id: '1nlClTyRfrTsOisQzIvBD_U3G63JUYIjNaCmcuMcyvVo', tab: 'activities' },
   revenueItems: { id: '1Cc3MeWrpNVErpwOzzfPEiBQ74k5f3ZN1Oj8aJhL-Nng', tab: 'revenueactivities' },
 };
@@ -17,10 +32,64 @@ const SHEETS = {
 function out_(o) {
   return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
 }
+function denied_(msg) { return out_({ ok: false, auth: true, error: msg }); }
 
-/** Pull: returns every sheet as rows of displayed values (first row = headers). */
+/* ---------- users (kept in Script Properties, not in any sheet) ---------- */
+const PROPS = PropertiesService.getScriptProperties();
+function users_() { try { return JSON.parse(PROPS.getProperty('users') || '{}'); } catch (e) { return {}; } }
+function saveUsers_(u) { PROPS.setProperty('users', JSON.stringify(u)); }
+function secret_() {
+  let s = PROPS.getProperty('secret');
+  if (!s) { s = Utilities.getUuid() + Utilities.getUuid(); PROPS.setProperty('secret', s); }
+  return s;
+}
+function hash_(salt, pass) {
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, salt + '|' + pass, Utilities.Charset.UTF_8)
+    .map(function (b) { return ('0' + (b & 255).toString(16)).slice(-2); }).join('');
+}
+function b64_(s) { return Utilities.base64EncodeWebSafe(s, Utilities.Charset.UTF_8); }
+function sign_(payload) { return Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(payload, secret_())); }
+
+function makeSession_(user, role) {
+  const exp = Date.now() + SESSION_DAYS * 86400000;
+  const payload = user + '|' + role + '|' + exp;
+  return { session: b64_(payload) + '.' + sign_(payload), exp: exp };
+}
+/** Returns { user, role } for a valid session, or null. A removed user or changed role ends old sessions. */
+function checkSession_(token) {
+  if (!token || String(token).indexOf('.') < 0) return null;
+  const parts = String(token).split('.');
+  let payload;
+  try { payload = Utilities.newBlob(Utilities.base64DecodeWebSafe(parts[0])).getDataAsString(); } catch (e) { return null; }
+  if (sign_(payload) !== parts[1]) return null;
+  const p = payload.split('|');
+  if (+p[2] < Date.now()) return null;
+  if (p[0] === ADMIN_USER) return p[1] === 'admin' ? { user: p[0], role: 'admin' } : null;
+  const u = users_()[p[0]];
+  if (!u || u.role !== p[1]) return null;
+  return { user: p[0], role: p[1] };
+}
+
+function login_(body) {
+  const user = String(body.user || '').trim().toLowerCase(), pass = String(body.pass || '');
+  if (user === ADMIN_USER && ADMIN_PASSWORD !== 'CHANGE-THIS-PASSWORD' && pass === ADMIN_PASSWORD) {
+    const s = makeSession_(user, 'admin');
+    return out_({ ok: true, user: user, name: 'Admin', role: 'admin', session: s.session, exp: s.exp });
+  }
+  const u = users_()[user];
+  if (u && hash_(u.salt, pass) === u.hash) {
+    const s = makeSession_(user, u.role);
+    return out_({ ok: true, user: user, name: u.name || user, role: u.role, session: s.session, exp: s.exp });
+  }
+  Utilities.sleep(1500);   // slow down password guessing
+  if (user === ADMIN_USER && ADMIN_PASSWORD === 'CHANGE-THIS-PASSWORD') return out_({ ok: false, error: 'Set ADMIN_PASSWORD in the Apps Script and deploy a new version first.' });
+  return out_({ ok: false, error: 'Wrong user name or password.' });
+}
+
+/* ---------- Pull: every sheet as rows of displayed values (first row = headers) ---------- */
 function doGet(e) {
   if ((e.parameter.token || '') !== TOKEN) return out_({ ok: false, error: 'Wrong token' });
+  if (!checkSession_(e.parameter.session)) return denied_('Please sign in again.');
   const data = {};
   Object.keys(SHEETS).forEach(function (k) {
     const sh = SpreadsheetApp.openById(SHEETS[k].id).getSheetByName(SHEETS[k].tab);
@@ -31,11 +100,12 @@ function doGet(e) {
 }
 
 /** Row-by-row changes sent automatically by the website on every save / delete. */
-function applyOps_(ops) {
-  const norm = function (s) { return String(s).trim().toLowerCase(); };
+function applyOps_(ops, who) {
+  const norm = function (s) { return String(s).trim().toLowerCase().replace(/[_\s]+/g, ' '); };
   ops.forEach(function (o) {
     const cfg = SHEETS[o.t];
     if (!cfg) return;
+    if (o.del && !ROLES[who.role].del) throw new Error('Your login can add and edit records but not delete them.');
     const sh = SpreadsheetApp.openById(cfg.id).getSheetByName(cfg.tab);
     const head = sh.getRange(1, 1, 1, Math.max(sh.getLastColumn(), 1)).getDisplayValues()[0].map(String);
     const idCol = head.map(norm).findIndex(function (h) { return h === 'id' || h === 'id no'; });
@@ -55,14 +125,52 @@ function applyOps_(ops) {
   });
 }
 
-/** POST: action "ops" = automatic row changes; action "push" = back up each tab, then overwrite it. */
+function folder_() {
+  const it = DriveApp.getFoldersByName(LETTER_FOLDER);
+  return it.hasNext() ? it.next() : DriveApp.createFolder(LETTER_FOLDER);
+}
+
 function doPost(e) {
   const body = JSON.parse(e.postData.contents);
+  if (body.action === 'login') return login_(body);
   if (body.token !== TOKEN) return out_({ ok: false, error: 'Wrong token' });
+  const who = checkSession_(body.session);
+  if (!who) return denied_('Your sign-in has expired. Please sign in again.');
+
+  if (body.action === 'upload') {           // PCCF approval letter → Drive, viewable by anyone with the link
+    const blob = Utilities.newBlob(Utilities.base64Decode(body.data), body.mime || 'application/octet-stream',
+      Utilities.formatDate(new Date(), 'Asia/Kolkata', 'yyyy-MM-dd HHmm') + ' ' + String(body.name || 'letter'));
+    const f = folder_().createFile(blob);
+    f.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+    return out_({ ok: true, url: f.getUrl() });
+  }
+
+  if (body.action === 'users' || body.action === 'userSave' || body.action === 'userDelete') {
+    if (!ROLES[who.role].users) return out_({ ok: false, error: 'Only the Admin can manage users.' });
+    const all = users_();
+    if (body.action === 'userSave') {
+      const user = String(body.user || '').trim().toLowerCase();
+      if (!/^[a-z0-9._-]{3,30}$/.test(user) || user === ADMIN_USER) return out_({ ok: false, error: 'Choose a different user name.' });
+      if (body.role !== 'dataentry' && body.role !== 'technical') return out_({ ok: false, error: 'Unknown role.' });
+      if (body.isNew && all[user]) return out_({ ok: false, error: 'That user name is already taken.' });
+      const u = all[user] || { created: new Date().toISOString() };
+      u.name = String(body.name || '').slice(0, 80); u.role = body.role;
+      if (body.pass) {
+        if (String(body.pass).length < 6) return out_({ ok: false, error: 'Password must be at least 6 characters.' });
+        u.salt = Utilities.getUuid(); u.hash = hash_(u.salt, String(body.pass));
+      }
+      if (!u.hash) return out_({ ok: false, error: 'A password is required.' });
+      all[user] = u; saveUsers_(all);
+    }
+    if (body.action === 'userDelete') { delete all[String(body.user || '')]; saveUsers_(all); }
+    return out_({ ok: true, admin: ADMIN_USER, users: Object.keys(all).sort().map(function (k) { return { user: k, name: all[k].name, role: all[k].role, created: all[k].created }; }) });
+  }
+
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
-    if (body.action === 'ops') { applyOps_(body.ops || []); return out_({ ok: true }); }
+    if (body.action === 'ops') { applyOps_(body.ops || [], who); return out_({ ok: true }); }
+    if (body.action !== 'push' || !ROLES[who.role].users) return out_({ ok: false, error: 'Not allowed.' });
     const stamp = Utilities.formatDate(new Date(), 'Asia/Kolkata', 'yyyy-MM-dd HHmmss');
     Object.keys(SHEETS).forEach(function (k) {
       const rows = body.data[k];
@@ -76,6 +184,8 @@ function doPost(e) {
       sh.getRange(1, 1, values.length, width).setValues(values);
     });
     return out_({ ok: true });
+  } catch (err) {
+    return out_({ ok: false, error: String(err.message || err) });
   } finally {
     lock.releaseLock();
   }

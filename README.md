@@ -1,20 +1,28 @@
 # TCF Scheme – Amrabad Tiger Reserve
 
-A web app for the Tiger Conservation Foundation Scheme's finance records: **Action Plan of Operations (APO)**, **Expenditure**, **Receipts** and **Cheques Issued**. **Activities** and **Revenue Items** are its master lists.
+A web app for the Tiger Conservation Foundation Scheme's finance records: **Action Plan of Operations (APO)**, **Expenditure**, **Receipts**, **Cheques Issued** and **Estimates**. **Activities** and **Revenue Items** are its master lists.
 
 Live site: https://atrdbms.github.io/tcf-atr/
 
 - Expenditure is recorded against approved APO works, and the app shows the APO amount, the amount spent and the remaining balance.
 - Receipts are recorded against Revenue Items.
+- Estimates can only use components approved in the APO for that division and year. The app warns when a component's estimates go above its APO amount. Emergency works approved by the PCCF are entered as "Out of APO (PCCF approved)" with the approval letter number, date and an uploaded copy (saved to the Drive folder "TCF PCCF approval letters").
+
+## Logins and roles
+- **Admin**: user name and password are set in `Code.gs` (`ADMIN_USER`, `ADMIN_PASSWORD`). Admin creates the other logins on the **Users & logins** page.
+- **Technical (records verify)**: add, edit and delete records. Cannot create users.
+- **Data entry**: add and edit records only.
+- Sign-in is checked by the Apps Script, which also refuses deletes from Data entry logins. Users are kept in the script's properties, not in a sheet. A sign-in lasts 7 days.
+- The site is also behind the StatiCrypt page password, so staff type the site password first and then their own login.
 - The Summary page shows totals, component utilisation, a division summary and monthly charts.
 
 ## Data and automatic sync
-- `index.html` contains a snapshot of the six Google Sheets taken on 20-Nov-2026, so it works even before sync is set up.
+- `index.html` contains a snapshot of the Google Sheets taken on 20-Nov-2026, so it works even before sync is set up.
 - With `Code.gs` deployed as a Google Apps Script web app, sync is automatic. Every save or delete is written to the matching sheet row. The site loads the latest sheet data when it opens and every 5 minutes after that. Changes made while offline are queued and sent later.
 - Expenditure rows get an **APO ID** column and receipts get a **Revenue Item ID** column, so the links survive the trip through the sheets.
 
 ### One-time setup
-1. At script.google.com, signed in as the owner of the six sheets, create a New project and paste `Code.gs`. Then set `TOKEN`.
+1. At script.google.com, signed in as the owner of the sheets, create a New project and paste `Code.gs`. Then set `TOKEN` and `ADMIN_PASSWORD`. (To update an existing script: paste the new `Code.gs`, then Deploy → Manage deployments → Edit → Version: New version → Deploy, so the `/exec` URL stays the same.)
 2. Choose Deploy → New deployment → Web app. Set Execute as to **Me** and Who has access to **Anyone**, then copy the `/exec` URL.
 3. Put the URL and token in `sheetsUrl` and `sheetsToken` near the top of `index.html`. This switches sync on for everyone. (The site no longer has a settings panel for this, so it is the only way.)
 
