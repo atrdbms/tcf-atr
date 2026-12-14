@@ -15,6 +15,7 @@ const ADMIN_USER = 'admin';
 const ADMIN_PASSWORD = 'CHANGE-THIS-PASSWORD';
 const SESSION_DAYS = 7;                                // a sign-in lasts this many days
 const LETTER_FOLDER = 'TCF PCCF approval letters';     // Drive folder for uploaded letters
+const ESTIMATE_FOLDER = 'TCF estimate copies';          // Drive folder for uploaded estimate copies
 
 /* What each role may do. Data entry: add and edit. Technical: add, edit and delete. Admin: all, plus users. */
 const ROLES = { admin: { del: true, users: true }, technical: { del: true }, dataentry: {} };
@@ -125,9 +126,29 @@ function applyOps_(ops, who) {
   });
 }
 
-function folder_() {
-  const it = DriveApp.getFoldersByName(LETTER_FOLDER);
-  return it.hasNext() ? it.next() : DriveApp.createFolder(LETTER_FOLDER);
+function folder_(name) {
+  name = name || LETTER_FOLDER;
+  const it = DriveApp.getFoldersByName(name);
+  return it.hasNext() ? it.next() : DriveApp.createFolder(name);
+}
+
+/** Reads the text of a scanned PDF or photo with Google Drive's OCR: a temporary Google Doc copy is made, read and deleted. */
+function ocrText_(blob) {
+  const token = ScriptApp.getOAuthToken();
+  const boundary = 'tcfocr' + Date.now();
+  const meta = JSON.stringify({ name: 'TCF OCR temp ' + Date.now(), mimeType: 'application/vnd.google-apps.document' });
+  const head = Utilities.newBlob('--' + boundary + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' + meta + '\r\n--' + boundary + '\r\nContent-Type: ' + blob.getContentType() + '\r\n\r\n').getBytes();
+  const tail = Utilities.newBlob('\r\n--' + boundary + '--').getBytes();
+  const res = UrlFetchApp.fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&ocrLanguage=en', {
+    method: 'post', contentType: 'multipart/related; boundary=' + boundary, payload: head.concat(blob.getBytes()).concat(tail),
+    headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true });
+  const id = (JSON.parse(res.getContentText() || '{}') || {}).id;
+  if (!id) throw new Error('Google could not read the file: ' + res.getContentText().slice(0, 200));
+  try {
+    return DocumentApp.openById(id).getBody().getText();
+  } finally {
+    UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/' + id, { method: 'delete', headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true });
+  }
 }
 
 function doPost(e) {
@@ -143,6 +164,16 @@ function doPost(e) {
     const f = folder_().createFile(blob);
     f.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
     return out_({ ok: true, url: f.getUrl() });
+  }
+
+  if (body.action === 'ocr') {              // estimate copy → Drive, and its text for filling the Estimates form
+    try {
+      const blob = Utilities.newBlob(Utilities.base64Decode(body.data), body.mime || 'application/pdf',
+        Utilities.formatDate(new Date(), 'Asia/Kolkata', 'yyyy-MM-dd HHmm') + ' ' + String(body.name || 'estimate'));
+      const f = folder_(ESTIMATE_FOLDER).createFile(blob);
+      f.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+      return out_({ ok: true, url: f.getUrl(), text: ocrText_(blob) });
+    } catch (err) { return out_({ ok: false, error: String(err.message || err) }); }
   }
 
   if (body.action === 'users' || body.action === 'userSave' || body.action === 'userDelete') {

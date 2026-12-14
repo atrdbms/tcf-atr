@@ -215,6 +215,11 @@ footer.site{max-width:1440px;margin:0 auto;padding:0 20px 30px;color:var(--muted
 .who button{margin-left:6px;font:inherit;font-size:11px;border:0;border-radius:999px;padding:1px 8px;background:rgba(255,255,255,.2);color:#fff;cursor:pointer}
 .login-bg{position:fixed;inset:0;z-index:200;background:linear-gradient(180deg,var(--forest) 0%,#0f3123 100%);display:flex;align-items:center;justify-content:center;padding:16px}
 .login-bg[hidden]{display:none}
+.modal.wide{max-width:1120px}
+table.items td{padding:4px}
+table.items input,table.items textarea{width:100%;font:inherit;font-size:13px;padding:5px 6px;border:1px solid var(--line);border-radius:5px;background:#fff;box-sizing:border-box}
+table.items textarea{min-height:34px;resize:vertical}
+table.items .w-item{min-width:240px}table.items .w-num{width:96px}table.items .w-sm{width:80px}
 nav.side a[hidden]{display:none!important}
 .login-box{background:var(--card);border-radius:var(--radius);box-shadow:var(--shadow);padding:24px 26px;width:100%;max-width:360px;display:flex;flex-direction:column;gap:10px;border-top:4px solid var(--gold)}
 .login-box h2{margin:0}
@@ -416,6 +421,8 @@ const FIELDS = {
     { k: 'pccfLink', h: 'PCCF_Letter', t: 'pccffile', label: 'PCCF approval letter (upload the scan, or paste a link)', full: 1, when: r => isOutApo(r), reqWhen: 1 },
     { k: 'remarks', h: 'Remarks', t: 'textarea', full: 1 },
     { k: 'enteredBy', h: 'Entered_By', t: 'hidden' },
+    { k: 'ref', h: 'Estimate_Ref', t: 'hidden' },
+    { k: 'copy', h: 'Estimate_Copy', t: 'hidden' },
   ],
   cheques: [
     { k: 'id', h: 'ID', t: 'id' },
@@ -509,7 +516,14 @@ function spentMap() {
   return _spent;
 }
 const apoById = id => DB.apo.find(a => +a.id === +id);
-const estById = id => id === null || id === undefined || id === '' ? null : DB.estimates.find(e => +e.id === +id);
+/* One estimate has several items of work; each item is a sheet row, and the rows of one estimate share Estimate_Ref (= the first row's ID) */
+const refOf = e => +(e.ref || e.id);
+function estGroups(rows = DB.estimates) {
+  const m = new Map();
+  rows.slice().sort((a, b) => a.id - b.id).forEach(e => { const k = refOf(e); if (!m.has(k)) m.set(k, []); m.get(k).push(e); });
+  return [...m.entries()].map(([k, rs]) => ({ ...rs[0], id: k, rows: rs, fin: rs.reduce((x, e) => x + num(e.fin), 0), item: rs.map(e => e.item).filter(Boolean).join('; '), nItems: rs.length }));
+}
+const estById = id => { if (id === null || id === undefined || id === '') return null; const rs = DB.estimates.filter(e => refOf(e) === +id); return rs.length ? estGroups(rs)[0] : null; };
 /* An estimate is sanctioned once its sanction order (SO No) is entered; only those can take expenditure */
 const isSanctioned = e => !!String(e?.soNo ?? '').trim();
 const expLinked = e => !!((e.estimateId && estById(e.estimateId)) || (e.apoId && apoById(e.apoId)));
@@ -526,7 +540,7 @@ const divisions = () => uniq([...Object.keys(CFG.divisions), ...DB.apo.map(r => 
 const isOutApo = r => r.apoStatus === CFG.apoOut;
 const apoComps = (y, d) => uniq(DB.apo.filter(a => a.year === y && a.division === d).map(a => a.component)).sort();
 const apoCompAmount = (y, d, c) => DB.apo.filter(a => a.year === y && a.division === d && a.component === c).reduce((s, a) => s + num(a.fin), 0);
-const estCompAmount = (y, d, c, exceptId) => DB.estimates.filter(e => e.year === y && e.division === d && e.component === c && !isOutApo(e) && +e.id !== +exceptId).reduce((s, e) => s + num(e.fin), 0);
+const estCompAmount = (y, d, c, exceptId) => DB.estimates.filter(e => e.year === y && e.division === d && e.component === c && !isOutApo(e) && refOf(e) !== +exceptId).reduce((s, e) => s + num(e.fin), 0);
 const rangesOf = d => uniq([...(CFG.divisions[d]?.ranges || []), ...DB.revenueItems.filter(r => r.division === d).map(r => r.range), ...DB.expenditure.filter(r => r.division === d).map(r => r.range)]);
 
 /* ======================= UI HELPERS ======================= */
@@ -587,7 +601,7 @@ const SHEET_ORDER = {
   expenditure: ['id', 'year', 'month', 'circle', 'district', 'division', 'range', 'component', 'activity', 'work', 'soNo', 'voucherNo', 'voucherDate', 'qty', 'fin', 'remarks', 'apoId', 'estimateId'],
   receipts: ['id', 'year', 'month', 'date', 'division', 'range', 'depositor', 'activity', 'mode', 'receiptNo', 'fin', 'remarks', 'revenueItemId'],
   cheques: ['id', 'year', 'month', 'division', 'chequeNo', 'date', 'amount', 'reimbursement', 'schemeReimb', 'proceeding'],
-  estimates: ['id', 'division', 'range', 'soNo', 'date', 'name', 'component', 'item', 'fsrNo', 'unitCost', 'qty', 'phy', 'fin', 'remarks', 'year', 'apoStatus', 'pccfNo', 'pccfDate', 'pccfLink', 'enteredBy'],
+  estimates: ['id', 'division', 'range', 'soNo', 'date', 'name', 'component', 'item', 'fsrNo', 'unitCost', 'qty', 'phy', 'fin', 'remarks', 'year', 'apoStatus', 'pccfNo', 'pccfDate', 'pccfLink', 'enteredBy', 'ref', 'copy'],
 };
 const orderedFields = t => SHEET_ORDER[t] ? SHEET_ORDER[t].map(k => FIELDS[t].find(f => f.k === k)) : FIELDS[t];
 function exportRows(t, recs, forSheet) { const fs = orderedFields(t); return [fs.map(f => f.h), ...recs.map(r => toSheetRow(t, r, forSheet, fs))]; }
@@ -693,7 +707,7 @@ const MODS = {
       if (ch === 'division' || ch === 'year') { const a = apoById(r.apoId); if (!a || a.division !== r.division || a.year !== r.year) r.apoId = null; const es = estById(r.estimateId); if (!es || es.division !== r.division || es.year !== r.year) r.estimateId = null; if (!rangesOf(r.division).includes(r.range)) r.range = ''; }
       if (ch === 'voucherDate' && r.voucherDate) { r.month = monthOf(r.voucherDate); }
       const es = estById(r.estimateId);
-      if (es) { r.component = es.component; r.activity = es.item || ''; r.work = es.name; if (ch === 'estimateId' || !r.range) r.range = es.range; r.district = CFG.divisions[r.division]?.district || r.district || ''; r.circle = CFG.circle; r.apoId = null; return; }
+      if (es) { r.component = es.component; r.activity = ''; r.work = es.name; if (ch === 'estimateId' || !r.range) r.range = es.range; r.district = CFG.divisions[r.division]?.district || r.district || ''; r.circle = CFG.circle; r.apoId = null; return; }
       const a = apoById(r.apoId);
       if (a) { r.component = a.component; r.activity = a.activity; r.work = a.work; r.district = a.district; r.circle = a.circle || CFG.circle; }
       else { r.district = CFG.divisions[r.division]?.district || r.district || ''; }
@@ -767,16 +781,19 @@ const MODS = {
     cols: [
       { k: 'id', h: 'ID', cls: 'nowrap' }, { k: 'date', h: 'Date', date: 1 }, { k: 'year', h: 'Year', cls: 'nowrap' },
       { k: 'division', h: 'Division' }, { k: 'range', h: 'Range' }, { k: 'component', h: 'Component', cls: 'mid' },
-      { k: 'name', h: 'Name of the estimate', cls: 'wrap' }, { k: 'item', h: 'Item of work', cls: 'wrap' },
-      { k: 'soNo', h: 'SO No', cls: 'wrap', render: r => isSanctioned(r) ? esc(r.soNo) : '<span class="badge warn" title="Enter the sanction order (SO No) to allow expenditure against this estimate">Not sanctioned</span>' }, { k: 'fsrNo', h: 'FSR No' },
-      { k: 'unitCost', h: 'Unit cost', money: 1 }, { k: 'qty', h: 'Qty', numc: 1 }, { k: 'phy', h: 'Physical' },
-      { k: 'fin', h: 'Financial', money: 1, sum: 1 },
+      { k: 'name', h: 'Name of the estimate', cls: 'wrap', render: r => `${esc(r.name)}${r.copy ? ` <a href="${esc(r.copy)}" target="_blank" rel="noopener" title="Open the estimate copy">📄</a>` : ''}` },
+      { k: 'nItems', h: 'Items', numc: 1 },
+      { k: 'soNo', h: 'SO No', cls: 'wrap', render: r => isSanctioned(r) ? esc(r.soNo) : '<span class="badge warn" title="Enter the sanction order (SO No) to allow expenditure against this estimate">Not sanctioned</span>' },
+      { k: 'fin', h: 'Estimate amount', money: 1, sum: 1 },
       { k: '_spent', h: 'Spent', money: 1, sum: 1, calc: r => estSpent(r.id) },
       { k: '_bal', h: 'Balance', money: 1, sum: 1, signed: 1, calc: r => num(r.fin) - estSpent(r.id) },
       { k: 'apoStatus', h: 'APO', render: r => isOutApo(r)
         ? `<span class="badge warn" title="PCCF letter ${esc(r.pccfNo)}${r.pccfDate ? ' dt. ' + esc(fmtDate(r.pccfDate)) : ''}">Out of APO · PCCF</span>${r.pccfLink ? ` <a href="${esc(r.pccfLink)}" target="_blank" rel="noopener">Letter</a>` : ''}`
         : (apoComps(r.year, r.division).includes(r.component) ? `<span class="badge ok">Within APO</span>` : `<span class="badge bad" title="This component has no APO amount for this division and year">Not in APO</span>`) },
     ],
+    rows: () => estGroups(),
+    find: id => estById(id),
+    del(g) { DB.estimates = DB.estimates.filter(e => refOf(e) !== +g.id); return g.rows.map(x => ({ t: 'estimates', id: x.id, del: true, headers: [], row: [] })); },
     defaults: () => { const s = state('estimates').f; const d = todayISO(); return { date: d, year: fyOf(d), division: s.division || '', apoStatus: CFG.apoIn }; },
     hook(r, ch) {
       if (r.date) r.year = fyOf(r.date);
@@ -841,7 +858,7 @@ const FILTER_DEF = {
 };
 function filtered(key, t) {
   const m = MODS[key], s = state(key), q = low(s.q);
-  let rows = DB[t].filter(r => Object.entries(s.f).every(([k, v]) => !v || FILTER_DEF[k].test(r, v)));
+  let rows = (MODS[key]?.rows?.() || DB[t]).filter(r => Object.entries(s.f).every(([k, v]) => !v || FILTER_DEF[k].test(r, v)));
   if (q) rows = rows.filter(r => m.search.some(k => low(r[k]).includes(q)));
   if (s.sort) {
     const c = m.cols.find(c => c.k === s.sort.k); const g = c?.sortBy || c?.calc || (r => r[s.sort.k]);
@@ -896,13 +913,14 @@ function bindTable(root, key, t, rerender) {
   const s = state(key);
   $$('th[data-sort]', root).forEach(th => th.onclick = () => { const k = th.dataset.sort; s.sort = s.sort?.k === k ? (s.sort.dir > 0 ? { k, dir: -1 } : null) : { k, dir: 1 }; rerender(); });
   $$('[data-pg]', root).forEach(b => b.onclick = () => { s.page += +b.dataset.pg; rerender(); });
-  $$('[data-edit]', root).forEach(b => b.onclick = () => openForm(t, DB[t].find(r => String(r.id) === b.dataset.edit)));
+  const findRec = id => MODS[t].find ? MODS[t].find(id) : DB[t].find(r => String(r.id) === id);
+  $$('[data-edit]', root).forEach(b => b.onclick = () => openForm(t, findRec(b.dataset.edit)));
   $$('[data-merge]', root).forEach(b => b.onclick = () => mergeRevItem(DB.revenueItems.find(r => String(r.id) === b.dataset.merge)));
   $$('[data-del]', root).forEach(b => b.onclick = () => {
     if (!can('del')) return toast('Your login can add and edit records but not delete them.', true);
-    const r = DB[t].find(x => String(x.id) === b.dataset.del); const why = MODS[t].canDelete?.(r);
+    const r = findRec(b.dataset.del); const why = MODS[t].canDelete?.(r);
     if (why) return modal('Cannot delete', `<p>${esc(why)}</p>`, null, 'sm');
-    confirmBox('Delete record?', `Delete ${esc(MODS[t].nav)} record <b>${esc(r.id)}</b>? This cannot be undone (unless you restore a backup).`, 'Delete', () => { DB[t] = DB[t].filter(x => x !== r); saveDB(); enqueue([{ t, id: r.id, del: true, headers: [], row: [] }]); toast('Record deleted.'); render(); });
+    confirmBox('Delete record?', `Delete ${esc(MODS[t].nav)} record <b>${esc(r.id)}</b>? This cannot be undone (unless you restore a backup).`, 'Delete', () => { if (MODS[t].del) { const ops = MODS[t].del(r); saveDB(); enqueue(ops); } else { DB[t] = DB[t].filter(x => x !== r); saveDB(); enqueue([{ t, id: r.id, del: true, headers: [], row: [] }]); } toast('Record deleted.'); render(); });
   });
 }
 
@@ -973,7 +991,7 @@ function fieldHTML(t, f, r, errs) {
       return `<div class="f full"><label for="${id}">${lbl}</label><select id="${id}" name="${f.k}" required><option value="">${esc(ph)}</option>${optsH}</select><span class="help">Only works approved in the APO for the chosen year and division are listed.</span>${errs[f.k] ? `<span class="err">${esc(errs[f.k])}</span>` : ''}${box}</div>`;
     }
     case 'estimate': {
-      const list = DB.estimates.filter(e => e.year === r.year && e.division === r.division && (isSanctioned(e) || +e.id === +v)).sort((a, b) => a.component.localeCompare(b.component) || a.id - b.id);
+      const list = estGroups().filter(e => e.year === r.year && e.division === r.division && (isSanctioned(e) || +e.id === +v)).sort((a, b) => a.component.localeCompare(b.component) || a.id - b.id);
       const groups = uniq(list.map(e => e.component));
       const lab = e => { const bal = num(e.fin) - estSpent(e.id, r.id); return `${e.id} · ${e.name.length > 60 ? e.name.slice(0, 60) + '…' : e.name} · ${e.soNo}${isOutApo(e) ? ' · PCCF' : ''} (bal. ${inrShort(bal)})`; };
       const optsH = groups.map(g => `<optgroup label="${esc(g)}">${list.filter(e => e.component === g).map(e => opt(e.id, v, lab(e))).join('')}</optgroup>`).join('');
@@ -981,7 +999,7 @@ function fieldHTML(t, f, r, errs) {
       const e = estById(v); let box = '';
       if (e) {
         const other = estSpent(e.id, r.id), after = num(e.fin) - other - num(r.fin);
-        box = `<div class="linkbox" style="margin-top:8px"><div><b>${esc(e.component)}</b> › ${esc(e.name)} ${isOutApo(e) ? '<span class="badge warn">Out of APO · PCCF ' + esc(e.pccfNo) + '</span>' : '<span class="badge ok">Within APO</span>'}</div><div style="color:var(--ink-2);font-size:13px">${esc(e.range)} range · Sanction ${esc(e.soNo)}${e.item ? ' · ' + esc(e.item) : ''}</div>
+        box = `<div class="linkbox" style="margin-top:8px"><div><b>${esc(e.component)}</b> › ${esc(e.name)} ${isOutApo(e) ? '<span class="badge warn">Out of APO · PCCF ' + esc(e.pccfNo) + '</span>' : '<span class="badge ok">Within APO</span>'}</div><div style="color:var(--ink-2);font-size:13px">${esc(e.range)} range · Sanction ${esc(e.soNo)} · ${e.nItems} item${e.nItems === 1 ? '' : 's'}</div>
           <div class="figs"><div>Estimate amount<b>${inr(e.fin)}</b></div><div>Spent so far<b>${inr(other)}</b></div><div>This entry<b>${inr(r.fin || 0)}</b></div><div>Balance after<b class="${after < 0 ? 'neg' : 'pos'}">${inr(after)}</b></div></div>
           ${after < 0 ? `<div class="notice bad" style="margin:8px 0 0">This entry takes spending above the estimate by ${inr(-after)}. It cannot be saved until the estimate is revised.</div>` : ''}</div>`;
       }
@@ -1023,6 +1041,7 @@ function readForm(bg, t, r) {
   return r;
 }
 function openForm(t, existing) {
+  if (t === 'estimates') return openEstimateForm(existing);
   const m = MODS[t];
   const r = existing ? { ...existing } : { id: nextId(t, START_ID[t]), ...m.defaults() };
   if (t === 'expenditure' && existing) { r._origApo = +existing.apoId; r._origEst = existing.estimateId; r._origFin = existing.fin; r._legacy = !existing.estimateId && existing.apoId != null && existing.apoId !== ''; }
@@ -1068,9 +1087,184 @@ function openForm(t, existing) {
   }
 }
 
+/* ---------- Estimate form: header + items of work, optional auto-fill from the estimate copy ---------- */
+const EST_HEAD = ['id', 'date', 'year', 'division', 'range', 'apoStatus', 'component', 'name', 'soNo', 'pccfNo', 'pccfDate', 'pccfLink', 'remarks'];
+const EST_ITEM = ['item', 'fsrNo', 'qty', 'unitCost', 'phy', 'fin'];
+function openEstimateForm(g) {
+  const t = 'estimates', m = MODS[t];
+  const r = g ? { ...g.rows[0], id: g.id } : { id: nextId(t, START_ID[t]), ...m.defaults() };
+  let items = g ? g.rows.map(x => ({ rid: x.id, ...Object.fromEntries(EST_ITEM.map(k => [k, x[k] ?? ''])) })) : [{}];
+  m.hook(r, 'init');
+  let errs = {}, note = '', warnOk = false;
+  const fs = EST_HEAD.map(k => { const f = FIELDS[t].find(x => x.k === k); return k === 'id' ? { ...f, label: 'Estimate No' } : f; });
+  const total = () => items.reduce((x, it) => x + num(it.fin), 0);
+  const itemsHTML = () => `<div class="f full"><label>Items of work <span class="req">*</span></label>
+    <div class="table-wrap" style="max-height:none"><table class="data items"><thead><tr><th class="nosort">Sl.</th><th class="nosort w-item">Item of work</th><th class="nosort w-sm">FSR No</th><th class="nosort num w-sm">Qty</th><th class="nosort num w-num">Rate (unit cost ₹)</th><th class="nosort w-sm">Per (physical)</th><th class="nosort num w-num">Amount (financial ₹)</th><th class="nosort"></th></tr></thead>
+    <tbody>${items.map((it, i) => `<tr><td>${i + 1}</td><td><textarea data-i="${i}" data-k="item" rows="1">${esc(it.item ?? '')}</textarea></td><td><input data-i="${i}" data-k="fsrNo" value="${esc(it.fsrNo ?? '')}"></td>
+      <td><input data-i="${i}" data-k="qty" type="number" step="any" min="0" value="${esc(it.qty ?? '')}"></td><td><input data-i="${i}" data-k="unitCost" type="number" step="any" min="0" value="${esc(it.unitCost ?? '')}"></td>
+      <td><input data-i="${i}" data-k="phy" value="${esc(it.phy ?? '')}"></td><td><input data-i="${i}" data-k="fin" type="number" step="any" min="0" value="${esc(it.fin ?? '')}"></td>
+      <td>${!it.rid || can('del') ? `<button type="button" class="btn small danger" data-rm="${i}" aria-label="Remove item ${i + 1}">✕</button>` : ''}</td></tr>`).join('')}</tbody>
+    <tfoot><tr><td></td><td colspan="5">Total (${items.length} item${items.length === 1 ? '' : 's'})</td><td class="num" data-total>${inr(total())}</td><td></td></tr></tfoot></table></div>
+    <div class="actions" style="margin-top:6px"><button type="button" class="btn small" data-additem>＋ Add item</button><span class="help">Amount fills in as Qty × Rate; you can change it.</span></div>${errs._items ? `<span class="err">${esc(errs._items)}</span>` : ''}</div>`;
+  const body = () => { r.fin = total(); return `<div class="notice info" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span><b>Fill from the estimate copy:</b> upload the scanned estimate (PDF or photo) and the name, division, range, items and DSO No are read from it. Check everything before saving.</span>
+      <label class="btn small primary">Upload estimate copy<input type="file" accept=".pdf,image/*" data-ocr hidden></label><span data-ocrmsg class="help"></span>${r.copy ? `<a class="btn small" href="${esc(r.copy)}" target="_blank" rel="noopener">Open estimate copy</a>` : ''}</div>
+    ${note}<form class="form" novalidate>${fs.map(f => fieldHTML(t, f, r, errs)).join('')}${itemsHTML()}</form>`; };
+  const bg = modal((g ? 'Edit estimate · ' + g.id : 'New estimate'), body(), [{ label: 'Cancel' }, { label: g ? 'Save changes' : 'Save estimate', cls: 'primary', onClick: () => save() }], 'wide');
+  const readItems = () => $$('[data-i]', bg).forEach(el => { const it = items[+el.dataset.i]; const k = el.dataset.k; it[k] = ['qty', 'unitCost', 'fin'].includes(k) ? (el.value === '' ? '' : num(el.value)) : el.value; });
+  const rerender = (fresh) => { if (!fresh) readItems(); $('.body', bg).innerHTML = body(); bind(); };
+  function bind() {
+    $$('.body select, .body input:not([data-i]):not([type=file]), .body textarea:not([data-i])', bg).forEach(el => el.addEventListener('change', () => { readForm(bg, t, r); m.hook(r, el.name); rerender(); }));
+    $$('[data-i]', bg).forEach(el => el.addEventListener('input', () => {
+      const i = +el.dataset.i, it = items[i], k = el.dataset.k;
+      it[k] = ['qty', 'unitCost', 'fin'].includes(k) ? (el.value === '' ? '' : num(el.value)) : el.value;
+      if ((k === 'qty' || k === 'unitCost') && it.qty !== '' && it.unitCost !== '' && it.qty != null && it.unitCost != null) { it.fin = Math.round(num(it.qty) * num(it.unitCost) * 100) / 100; const fe = $(`[data-i="${i}"][data-k="fin"]`, bg); if (fe) fe.value = it.fin; }
+      const tt = $('[data-total]', bg); if (tt) tt.textContent = inr(total());
+    }));
+    $$('[data-rm]', bg).forEach(b => b.onclick = () => { readItems(); readForm(bg, t, r); items.splice(+b.dataset.rm, 1); if (!items.length) items.push({}); rerender(true); });
+    const add = $('[data-additem]', bg); if (add) add.onclick = () => { readItems(); readForm(bg, t, r); items.push({}); rerender(true); const last = $$('[data-k="item"]', bg).pop(); last?.focus(); };
+    $$('[data-upload]', bg).forEach(el => el.addEventListener('change', () => { const file = el.files[0]; if (!file) return; readItems(); readForm(bg, t, r); uploadLetter(file, $('[data-upmsg]', bg)).then(url => { if (url) { r[el.dataset.upload] = url; rerender(); toast('Letter uploaded.'); } }); }));
+    const oc = $('[data-ocr]', bg); if (oc) oc.addEventListener('change', async () => {
+      const file = oc.files[0]; if (!file) return; readItems(); readForm(bg, t, r);
+      const msg = $('[data-ocrmsg]', bg); msg.textContent = 'Reading the estimate… this can take up to a minute.';
+      const res = await readEstimateCopy(file); msg.textContent = '';
+      if (!res) return;
+      const P = parseEstimateText(res.text || '');
+      r.copy = res.url || r.copy;
+      if (P.name) r.name = P.name;
+      if (P.division) { r.division = P.division; m.hook(r, 'division'); }
+      if (P.range && rangesOf(r.division).includes(P.range)) r.range = P.range;
+      if (P.soNo) r.soNo = P.soNo;
+      if (P.date) { r.date = P.date; m.hook(r, 'date'); }
+      if (P.items.length) items = P.items;
+      const tot = items.reduce((x, it) => x + num(it.fin), 0);
+      const probs = [];
+      if (P.total && Math.abs(P.total - tot) > 0.5) probs.push(`the items add up to ${inr(tot)} but the estimate total is ${inr(P.total)}`);
+      if (P.maxSerial > items.length) probs.push(`the estimate has ${P.maxSerial} items but ${items.length} could be read`);
+      if (!P.soNo) probs.push('no DSO No was found, so enter the sanction order yourself');
+      note = `<div class="notice ${probs.length ? 'bad' : ''}" style="margin-bottom:12px">Filled from the estimate copy: ${items.length} item${items.length === 1 ? '' : 's'}, total ${inr(tot)}${P.division ? ', ' + esc(P.division) + ' division' : ''}${P.range ? ', ' + esc(P.range) + ' range' : ''}. ${probs.length ? '<b>Please check: ' + esc(probs.join('; ')) + '.</b> ' : ''}Choose the component and check every row against the copy before saving.</div>`;
+      rerender(true);
+    });
+  }
+  bind();
+  function save() {
+    readItems(); readForm(bg, t, r); m.hook(r, 'save'); errs = {};
+    if (!isOutApo(r)) { r.pccfNo = ''; r.pccfDate = ''; r.pccfLink = ''; }
+    fs.forEach(f => { if (isReq(f, r) && (r[f.k] === '' || r[f.k] === null || r[f.k] === undefined)) errs[f.k] = 'Required'; });
+    items = items.filter(it => String(it.item ?? '').trim() || num(it.fin) || it.rid);
+    if (!items.length) { items = [{}]; errs._items = 'Add at least one item of work.'; }
+    else if (items.some(it => !String(it.item ?? '').trim() || it.fin === '' || it.fin == null)) errs._items = 'Every item needs the item of work and an amount.';
+    else if (items.some(it => num(it.fin) < 0 || num(it.qty) < 0 || num(it.unitCost) < 0)) errs._items = 'Amounts must be zero or more.';
+    if (Object.keys(errs).length) { rerender(true); toast('Please fill the required fields.', true); return false; }
+    r.fin = total();
+    const msg = m.validate(r); if (msg) { toast(msg, true); return false; }
+    const wrn = m.warn(r);
+    if (wrn && !warnOk) { modal('Component exceeded', wrn, [{ label: 'Go back' }, { label: 'Save anyway', cls: 'danger', onClick: () => { warnOk = true; if (save() !== false) bg.remove(); } }], 'sm'); return false; }
+    const ref = +r.id; const old = g ? g.rows : [];
+    let nid = Math.max(nextId(t, START_ID[t]), ref + 1);
+    const head = Object.fromEntries(EST_HEAD.filter(k => k !== 'id').map(k => [k, r[k] ?? '']));
+    const rows = items.map((it, i) => ({ ...head, id: it.rid ?? (i === 0 && !g ? ref : nid++), ref, copy: r.copy || '', item: String(it.item).trim(), fsrNo: it.fsrNo ?? '', qty: it.qty === '' ? null : it.qty, unitCost: it.unitCost === '' ? null : it.unitCost, phy: it.phy ?? '', fin: num(it.fin), enteredBy: AUTH ? AUTH.name || AUTH.user : '' }));
+    if (!g && rows.length && rows[0].id !== ref) rows[0].id = ref;
+    const keep = new Set(rows.map(x => +x.id));
+    const ops = old.filter(x => !keep.has(+x.id)).map(x => ({ t, id: x.id, del: true, headers: [], row: [] }));
+    DB.estimates = DB.estimates.filter(e => refOf(e) !== ref).concat(rows);
+    rows.forEach(x => ops.push(opUpsert(t, x)));
+    saveDB(); enqueue(ops); toast(g ? 'Estimate saved.' : 'Estimate saved.'); render();
+  }
+}
+
+/* Send the estimate copy to the Apps Script, which keeps the file in Drive and reads its text with Google's OCR */
+async function readEstimateCopy(file) {
+  if (file.size > 15 * 1048576) { toast('The file is larger than 15 MB. Please scan it at a lower resolution.', true); return null; }
+  const c = syncCfg(); if (!c.url || !AUTH) { toast('Reading the estimate needs the Google Sheets connection and a signed-in user.', true); return null; }
+  try {
+    const data = await new Promise((ok, bad) => { const rd = new FileReader(); rd.onload = () => ok(String(rd.result).split(',')[1]); rd.onerror = () => bad(new Error('Could not read the file')); rd.readAsDataURL(file); });
+    return await callSheets(c.url, { method: 'POST', body: JSON.stringify({ action: 'ocr', token: c.token || '', session: AUTH.session, name: file.name, mime: file.type || 'application/pdf', data }) });
+  } catch (e) { toast('Could not read the estimate: ' + e.message, true); return null; }
+}
+
+/* Best-effort reading of OCR text of a TCF estimate. Every value is shown in the form for checking. */
+function parseEstimateText(text) {
+  const out = { items: [], name: '', division: '', range: '', soNo: '', date: '', total: 0, maxSerial: 0 };
+  const lines = String(text).replace(/\*\*|\\(?=[.!()\[\]])/g, '').split(/\r?\n/).map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const all = lines.join(' ');
+  const lw = all.toLowerCase();
+  /* division and range: known names found in the heading */
+  const divs = divisions().slice().sort((a, b) => b.length - a.length);
+  const dm = /of\s+([a-z ]+?)\s+division/i.exec(all);
+  out.division = (dm && divs.find(d => low(dm[1]).includes(low(d)))) || divs.find(d => lw.includes(low(d) + ' division')) || '';
+  const rm = /([a-z]+)\s*range/i.exec(all.replace(/range\s+([a-z]+)/i, '$1 range'));
+  const rangesAll = out.division ? rangesOf(out.division) : uniq(Object.keys(CFG.divisions).flatMap(rangesOf));
+  out.range = rangesAll.find(x => new RegExp('range\\s+' + x + '|' + x + '\\s+range', 'i').test(all)) || (rm && rangesAll.find(x => low(x) === low(rm[1]))) || '';
+  if (!out.division && out.range) out.division = Object.keys(CFG.divisions).find(d => rangesOf(d).includes(out.range)) || '';
+  /* name: the heading after "Estimate for", without the place and year */
+  const hm = /e?stimate\s+for\s+(.+?)(?:\s+during\b|\s+for the year|\bsl\.?\s*no\b|$)/i.exec(all);
+  if (hm) out.name = hm[1].replace(/\bat\s+[A-Z]{2,}\b.*$/, '').replace(/\s*(?:in|at)?\s*(?:\w+\s+)?range\s+\w+(?:\s+of\s+\w+\s+division)?\s*$/i, '').replace(/\s+of\s+\w+\s+division\s*$/i, '').replace(/[\s,.-]+$/, '').trim();
+  /* sanction: DSO (division), else CSO (circle) */
+  const sm = /\b([DC])\s*S\s*O\s*\.?\s*No\.?\s*[:.]?\s*([0-9A-Za-z][0-9A-Za-z\/\-]*)(?:[\s,]*(?:Dt|Date|Dated)\.?\s*[:.\-]?\s*(\d{1,2})[.\/-](\d{1,2})[.\/-](\d{2,4}))?/i.exec(all);
+  if (sm) {
+    out.soNo = `${sm[1].toUpperCase()}SO No. ${sm[2]}` + (sm[3] ? ` Dt. ${sm[3].padStart(2, '0')}.${sm[4].padStart(2, '0')}.${sm[5].length === 2 ? '20' + sm[5] : sm[5]}` : '');
+    if (sm[3]) { const y = sm[5].length === 2 ? '20' + sm[5] : sm[5]; out.date = `${y}-${sm[4].padStart(2, '0')}-${sm[3].padStart(2, '0')}`; if (isNaN(new Date(out.date))) out.date = ''; }
+  }
+  const tm = /total\s*:?\s*(?:rs\.?)?\s*([\d,]{3,})/i.exec(all) || /estimate\s+for\s+rs\.?\s*([\d,]{3,})/i.exec(all);
+  if (tm) out.total = num(tm[1]);
+  /* items: find Qty, Rate and Amount where Qty × Rate = Amount, in reading order; the item name is the text next to it */
+  const start = lines.findIndex(l => /sl\.?\s*no|item\s+of\s+work/i.test(l));
+  const endIx = lines.findIndex((l, i) => i > start && /^total\b|^madam|submitted to/i.test(l));
+  const body = lines.slice(Math.max(0, start), endIx > 0 ? endIx : lines.length);
+  const junk = /scanned with|^(sl\.?\s*no|item of work|qty|rate|per|amount)$/i;
+  const toks = []; /* {type:'n', v, i} | {type:'t', v, i} */
+  body.forEach((l, i) => {
+    const letters = (l.match(/[A-Za-z]/g) || []).length, digits = (l.match(/\d/g) || []).length;
+    if (digits && letters <= 2) { (l.match(/\d[\d,]*(?:\.\d+)?/g) || []).forEach(n => toks.push({ type: 'n', v: num(n), i })); return; }
+    if (letters >= 3 && letters >= digits * 1.5 && !junk.test(l)) {
+      const sn = /^(\d{1,3})[.)]?\s+(.*)$/.exec(l); let v = sn ? sn[2] : l; if (sn) out.maxSerial = Math.max(out.maxSerial, +sn[1]);
+      v = v.replace(/\s+\d{1,3}$/, '').trim();
+      const pl = body[i - 1] || ''; const afterSerial = !!sn || /^\d{1,3}[.)]?$/.test(pl);
+      toks.push({ type: 't', v, i, afterSerial, cont: /^[a-z]/.test(v) && !/\d/.test(v) && v.split(' ').length >= 3, weak: v.split(' ').filter(w => /^[A-Za-z(]{3,}/.test(w)).length < 2 && !/^[A-Z]/.test(v) });
+    }
+  });
+  const ser = new Set(body.filter(l => /^\d{1,3}[.)]?$/.test(l)).map(l => parseInt(l, 10)).concat(body.map(l => /^(\d{1,3})[.)]?\s+[A-Za-z]/.exec(l)).filter(Boolean).map(m => +m[1])));
+  const nums = toks.map((x, k) => ({ ...x, k })).filter(x => x.type === 'n');
+  const triples = [];
+  for (let a = 0; a < nums.length; a++) {
+    let hit = null;
+    for (let b = a + 1; b < Math.min(nums.length, a + 4) && !hit; b++) for (let c = b + 1; c < Math.min(nums.length, b + 4) && !hit; c++) {
+      const q = nums[a].v, rt = nums[b].v, am = nums[c].v;
+      if (q > 0 && q <= 100000 && rt >= 10 && am >= 10 && Math.abs(q * rt - am) < 0.6) hit = { a, b, c };
+    }
+    if (hit) { const per = hit.c - hit.b === 2 ? nums[hit.b + 1].v : 1; triples.push({ qty: nums[hit.a].v, rate: nums[hit.b].v, per, fin: nums[hit.c].v, s: nums[hit.a].k, e: nums[hit.c].k }); a = hit.c; continue; }
+    /* Qty not read: Rate, (Per,) Amount with Rate = Amount */
+    const x = nums[a].v;
+    if (x >= 10 && !(x <= 300 && ser.has(x))) {
+      const c = [a + 1, a + 2].find(j => j < nums.length && nums[j].v === x);
+      if (c !== undefined) { triples.push({ qty: 1, rate: x, per: c === a + 2 ? nums[a + 1].v : 1, fin: x, s: nums[a].k, e: nums[c].k }); a = c; continue; }
+      /* Qty written as text (e.g. "4 trips"): Rate then Amount, Amount a whole multiple of Rate */
+      const y = nums[a + 1]?.v;
+      if (y && y > x && y % x === 0 && y / x <= 1000) { triples.push({ qty: y / x, rate: x, per: '', fin: y, s: nums[a].k, e: nums[a + 1].k }); a = a + 1; continue; }
+    }
+  }
+  /* serial numbers: standalone small integers that run 1, 2, 3 … */
+  [...ser].filter(k => k <= 300).sort((a, b) => a - b).forEach(k => { let n = 0; for (let j = 1; j <= k; j++) if (ser.has(j)) n++; if (n >= 0.6 * k) out.maxSerial = Math.max(out.maxSerial, k); });
+  const texts = toks.map((x, k) => ({ ...x, k })).filter(x => x.type === 't');
+  /* join lines that continue the previous item name */
+  const names = []; texts.filter(x => !x.weak).forEach(x => { if (x.cont && names.length) { names[names.length - 1].v += ' ' + x.v; } else names.push({ ...x, used: false }); });
+  triples.forEach((tr, n) => {
+    const prevE = n ? triples[n - 1].e : -1, nextS = n + 1 < triples.length ? triples[n + 1].s : Infinity;
+    let cand = names.filter(x => !x.used && x.k < tr.s && x.k > prevE);
+    const pref = cand.filter(x => x.afterSerial);
+    let nm = pref.length ? pref[pref.length - 1] : cand.length ? cand[cand.length - 1] : names.find(x => !x.used && x.k > tr.e && x.k < nextS);
+    if (!nm) nm = names.find(x => !x.used && x.k < tr.s);
+    if (nm) nm.used = true;
+    const fsr = nm && /\bFSR\s*(?:No\.?|Item)?\s*[:.\-]?\s*([0-9A-Za-z.\/\-()]+)/i.exec(nm.v);
+    out.items.push({ item: nm ? nm.v.replace(/\(?\s*FSR\s*(?:No\.?|Item)?\s*[:.\-]?\s*[0-9A-Za-z.\/\-()]+\)?/i, '').trim() : '', fsrNo: fsr ? fsr[1] : '', qty: tr.qty, unitCost: tr.rate, phy: String(tr.per), fin: tr.fin });
+  });
+  return out;
+}
+
 /* ======================= PAGES ======================= */
 function moduleExport(key, t) {
-  const rows = filtered(key, t); download(`TCF_${MODS[key].nav.replace(/\s+/g, '_')}_${todayISO()}.csv`, '﻿' + toCSV(exportRows(t, rows, false)));
+  let rows = filtered(key, t);
+  if (MODS[key].rows) { const refs = new Set(rows.map(g => +g.id)); rows = DB[t].filter(e => refs.has(refOf(e))); } download(`TCF_${MODS[key].nav.replace(/\s+/g, '_')}_${todayISO()}.csv`, '﻿' + toCSV(exportRows(t, rows, false)));
 }
 function moduleImport(t) {
   const html = `<p>Import a CSV file downloaded from the Google Sheet (<i>File → Download → Comma-separated values</i>) or exported from this site. Columns are matched by their header names (${FIELDS[t].filter(f => !['hidden', 'ro'].includes(f.t)).map(f => esc(f.h)).join(', ')}).</p>
@@ -1223,7 +1417,7 @@ function pageDashboard() {
     <span class="spacer"></span><span class="hint" style="margin:0">Data saved in this browser · last change ${DB.meta.savedAt ? new Date(DB.meta.savedAt).toLocaleString('en-IN') : 'not loaded yet'}</span></div></div>
   <div class="kpis">
     <div class="kpi"><div class="lbl">APO planned</div><div class="val" title="${inr(P)}">${inrShort(P)}</div><div class="sub">${nf0.format(apo.length)} works${M ? ' · full-year plan' : ''} · <a href="#/apo">open APO</a></div></div>
-    <div class="kpi"><div class="lbl">PCCF approved (out of APO)</div><div class="val" title="${inr(PC)}">${inrShort(PC)}</div><div class="sub">${nf0.format(pcc.length)} estimate${pcc.length === 1 ? '' : 's'} · APO + PCCF ${inrShort(P + PC)} · <a href="#/estimates">open</a></div></div>
+    <div class="kpi"><div class="lbl">PCCF approved (out of APO)</div><div class="val" title="${inr(PC)}">${inrShort(PC)}</div><div class="sub">${nf0.format(estGroups(pcc).length)} estimate${estGroups(pcc).length === 1 ? '' : 's'} · APO + PCCF ${inrShort(P + PC)} · <a href="#/estimates">open</a></div></div>
     <div class="kpi"><div class="lbl">Expenditure${M ? ' – ' + esc(Mshort) : ''}</div><div class="val" title="${inr(E)}">${inrShort(E)}</div><div class="sub">${nf0.format(exp.length)} entries · ${P + PC ? nf0.format(E / (P + PC) * 100) + '% of APO + PCCF' : 'no APO'}</div></div>
     <div class="kpi bal"><div class="lbl">Balance (APO + PCCF − spent${M ? ' Apr–' + mShort : ''})</div><div class="val ${B < 0 ? 'neg' : ''}" title="${inr(B)}">${inrShort(B)}</div><div class="sub">${utilCell(Ecum, P + PC)}</div></div>
     <div class="kpi gold"><div class="lbl">Receipts${M ? ' – ' + esc(Mshort) : ''}</div><div class="val" title="${inr(R)}">${inrShort(R)}</div><div class="sub">${nf0.format(rec.length)} receipts · <a href="#/receipts">open</a></div></div>
@@ -1383,7 +1577,7 @@ function buildReport(id, F) {
     const comps = uniq(repFilterRows('apo', F, { noMonth: 1 }).map(a => a.component).concat(repFilterRows('expenditure', F).map(e => e.component), pccfRows(F).map(e => e.component))).sort();
     const cr = comps.map(c => { const G = { ...F, component: c }; const ap = sumBy(repFilterRows('apo', G, { noMonth: 1 }), 'fin'), pc = sumBy(pccfRows(G), 'fin'), ex = sumBy(repFilterRows('expenditure', G), 'fin'), exc = sumBy(repFilterRows('expenditure', { ...G, from: 'April' }), 'fin'); return [c, ap, pc, ap + pc, ex, ap + pc - exc, ap + pc ? exc / (ap + pc) * 100 : 0]; });
     S.push({ heading: 'Component-wise APO, PCCF approvals and expenditure', cols: [{ h: 'Component' }, mcol('APO amount'), mcol('PCCF approved (out of APO)'), mcol('Total (APO + PCCF)'), mcol('Expenditure'), mcol(balH), { h: 'Utilisation %', pct: 1 }], rows: cr, total: ['Total', tot[1], tot[2], tot[3], tot[4], tot[5], tot[6]] });
-    const pl = pccfRows(F).sort((a, b) => a.division.localeCompare(b.division) || (a.date || '').localeCompare(b.date || '') || a.id - b.id);
+    const pl = estGroups(pccfRows(F)).sort((a, b) => a.division.localeCompare(b.division) || (a.date || '').localeCompare(b.date || '') || a.id - b.id);
     if (pl.length) S.push({ heading: 'PCCF approved estimates (out of APO)', cols: [{ h: 'Est. ID' }, { h: 'Division' }, { h: 'Component' }, { h: 'Name of the estimate', wrap: 1 }, { h: 'PCCF letter No' }, { h: 'Letter date', date: 1 }, mcol('Amount'), mcol('Spent'), mcol('Balance')],
       rows: pl.map(e => [e.id, e.division, e.component, e.name, e.pccfNo, e.pccfDate, num(e.fin), estSpent(e.id), num(e.fin) - estSpent(e.id)]), total: ['', '', '', '', '', 'Total', sumBy(pl, 'fin'), sumBy(pl, e => estSpent(e.id)), sumBy(pl, e => num(e.fin) - estSpent(e.id))] });
   }
@@ -1394,7 +1588,7 @@ function buildReport(id, F) {
       S.push({ heading: c, cols: [{ h: 'S.No' }, { h: 'APO ID' }, { h: 'Division' }, { h: 'Activity' }, { h: 'Name of the work', wrap: 1 }, { h: 'Unit' }, mcol('Cost'), { h: 'Phy', num: 1 }, mcol('Fin')],
         rows: L.map(a => [++i, a.id, a.division, a.activity, a.work, a.unit, a.cost, a.phy, a.fin]), total: ['', '', '', '', `Sub-total (${L.length} works)`, '', '', '', sumBy(L, 'fin')] });
     });
-    const pl = pccfRows(F).sort((a, b) => a.component.localeCompare(b.component) || a.division.localeCompare(b.division) || a.id - b.id); let j = 0;
+    const pl = estGroups(pccfRows(F)).sort((a, b) => a.component.localeCompare(b.component) || a.division.localeCompare(b.division) || a.id - b.id); let j = 0;
     if (pl.length) S.push({ heading: 'PCCF approved works beyond the APO', cols: [{ h: 'S.No' }, { h: 'Est. ID' }, { h: 'Division' }, { h: 'Component' }, { h: 'Name of the estimate', wrap: 1 }, { h: 'PCCF letter No' }, { h: 'Letter date', date: 1 }, mcol('Amount')],
       rows: pl.map(e => [++j, e.id, e.division, e.component, e.name, e.pccfNo, e.pccfDate, e.fin]), total: ['', '', '', '', `Sub-total (${pl.length} estimates)`, '', '', sumBy(pl, 'fin')] });
     S.grand = pl.length ? ['APO', sumBy(apo, 'fin'), 'PCCF approved', sumBy(pl, 'fin'), 'Grand total (APO + PCCF)', sumBy(apo, 'fin') + sumBy(pl, 'fin')] : ['Grand total', sumBy(apo, 'fin')];
@@ -1409,7 +1603,7 @@ function buildReport(id, F) {
       S.push({ heading: c, cols: [{ h: 'APO ID' }, { h: 'Division' }, { h: 'Activity' }, { h: 'Name of the work', wrap: 1 }, mcol('APO amount'), mcol('Spent'), mcol('Balance'), { h: 'Util. %', pct: 1 }], rows, total: ['', '', '', 'Sub-total', p, s, p - s, p ? s / p * 100 : 0] });
     });
     const P = sumBy(apo, 'fin'), E = sumBy(exp.filter(e => e.apoId && apoById(e.apoId)), 'fin');
-    const pl = pccfRows(F);
+    const pl = estGroups(pccfRows(F));
     if (pl.length) {
       const rows = pl.map(e => { const sp = sumBy(exp.filter(x => +x.estimateId === +e.id), 'fin'); return [e.id, e.division, e.component, e.name + ' (PCCF ' + (e.pccfNo || '') + ')', num(e.fin), sp, num(e.fin) - sp, e.fin ? sp / e.fin * 100 : 0]; });
       const pp = sumBy(pl, 'fin'), ps = rows.reduce((x, r) => x + r[5], 0);
@@ -1448,13 +1642,13 @@ function buildReport(id, F) {
     S.push({ heading: 'Summary by revenue item', cols: [{ h: 'Revenue item' }, { h: 'Receipts', num: 1 }, mcol('Amount')], rows: items.map(n => { const L = rec.filter(r => r.activity === n); return [n, L.length, sumBy(L, 'fin')]; }), total: ['Total', rec.length, sumBy(rec, 'fin')] });
   }
   if (id === 'estReg') {
-    const es = repFilterRows('estimates', F, { noMonth: 1 }).sort((a, b) => isOutApo(a) - isOutApo(b) || a.component.localeCompare(b.component) || a.division.localeCompare(b.division) || a.id - b.id);
+    const es = estGroups(repFilterRows('estimates', F, { noMonth: 1 })).sort((a, b) => isOutApo(a) - isOutApo(b) || a.component.localeCompare(b.component) || a.division.localeCompare(b.division) || a.id - b.id);
     [[CFG.apoIn, es.filter(e => !isOutApo(e))], [CFG.apoOut, es.filter(isOutApo)]].forEach(([h, L]) => {
       if (!L.length) return;
       const out = h === CFG.apoOut;
-      S.push({ heading: h, cols: [{ h: 'ID' }, { h: 'Date', date: 1 }, { h: 'Division' }, { h: 'Range' }, { h: 'Component' }, { h: 'Name of the estimate', wrap: 1 }, { h: 'SO No' }, ...(out ? [{ h: 'PCCF letter No' }] : []), mcol('Amount'), mcol('Spent'), mcol('Balance')],
-        rows: L.map(e => [e.id, e.date, e.division, e.range, e.component, e.name, e.soNo, ...(out ? [e.pccfNo] : []), num(e.fin), estSpent(e.id), num(e.fin) - estSpent(e.id)]),
-        total: ['', '', '', '', '', 'Sub-total', '', ...(out ? [''] : []), sumBy(L, 'fin'), sumBy(L, e => estSpent(e.id)), sumBy(L, e => num(e.fin) - estSpent(e.id))] });
+      S.push({ heading: h, cols: [{ h: 'ID' }, { h: 'Date', date: 1 }, { h: 'Division' }, { h: 'Range' }, { h: 'Component' }, { h: 'Name of the estimate', wrap: 1 }, { h: 'Items', num: 1 }, { h: 'SO No' }, ...(out ? [{ h: 'PCCF letter No' }] : []), mcol('Amount'), mcol('Spent'), mcol('Balance')],
+        rows: L.map(e => [e.id, e.date, e.division, e.range, e.component, e.name, e.nItems, e.soNo, ...(out ? [e.pccfNo] : []), num(e.fin), estSpent(e.id), num(e.fin) - estSpent(e.id)]),
+        total: ['', '', '', '', '', 'Sub-total', '', '', ...(out ? [''] : []), sumBy(L, 'fin'), sumBy(L, e => estSpent(e.id)), sumBy(L, e => num(e.fin) - estSpent(e.id))] });
     });
     const inA = sumBy(es.filter(e => !isOutApo(e)), 'fin'), outA = sumBy(es.filter(isOutApo), 'fin');
     S.grand = ['Within APO', inA, 'PCCF approved', outA, 'Total estimates', inA + outA];
