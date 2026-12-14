@@ -1498,7 +1498,7 @@ function reportHTML(rep, F, S) {
   return `<div class="rep-doc" id="repDoc">
     <div class="rep-head"><img src="${imgs[0] || ''}" alt="Government of Telangana emblem"><div><div class="rep-org">Government of Telangana · Forest Department</div><div class="rep-t1">Tiger Conservation Foundation Scheme – Amrabad Tiger Reserve</div><div class="rep-t2">${esc(rep.name)}</div><div class="rep-f">${esc(repFiltersText(F))}</div></div><img src="${imgs[1] || ''}" alt="Amrabad Tiger Reserve logo"></div>
     ${sec}${grand}
-    <div class="rep-foot"><span>Generated on ${esc(now)} from the TCF Scheme website</span><span class="sig">Signature of the Accounts Officer / Field Director</span></div></div>`;
+    <div class="rep-foot"><span>Generated on ${esc(now)} from the TCF Scheme website</span><span class="sig">${F.division ? `Signature of the Forest Divisional Officer, ${esc(F.division)}` : 'Signature of the Accounts Officer / Field Director'}</span></div></div>`;
 }
 function reportExcel(rep, F, S) {
   const style = '<style>td,th{border:1px solid #999;padding:3px 6px;font-family:Calibri,Arial;font-size:11pt;vertical-align:top} th{background:#e3ece6} .n{mso-number-format:"#,##0";text-align:right} .p{mso-number-format:"0.00";text-align:right} h3,h4{font-family:Calibri,Arial} tfoot td{font-weight:bold;background:#f6efd2}</style>';
