@@ -668,7 +668,10 @@ function importInto(t, rows, mode) {
 
 /* ======================= MODULE DEFINITIONS ======================= */
 const ST = {}; /* table state per view */
-const state = k => ST[k] || (ST[k] = { q: '', f: {}, sort: null, page: 1 });
+/* Lists open on the running financial year; "All" and other years can still be chosen */
+const state = k => ST[k] || (ST[k] = { q: '', f: MODS[k]?.filters?.includes('year') ? { year: fyOf(todayISO()) } : {}, sort: null, page: 1 });
+/* Year lists: the running financial year first, then the others, latest first */
+const fyFirst = (list = fyList()) => { const cur = fyOf(todayISO()); return uniq([cur, ...list.slice().sort().reverse()]); };
 
 const MODS = {
   apo: {
@@ -852,7 +855,7 @@ const MODS = {
 
 /* ======================= FILTERS ======================= */
 const FILTER_DEF = {
-  year: { label: 'Financial year', opts: () => fyList().slice().reverse(), test: (r, v) => r.year === v },
+  year: { label: 'Financial year', opts: () => fyFirst(), test: (r, v) => r.year === v },
   division: { label: 'Division', opts: () => divisions(), test: (r, v) => r.division === v },
   range: { label: 'Range', opts: s => s.f.division ? rangesOf(s.f.division) : uniq(Object.keys(CFG.divisions).flatMap(rangesOf)), test: (r, v) => r.range === v },
   component: { label: 'Component', opts: () => components(), test: (r, v) => r.component === v },
@@ -970,7 +973,7 @@ function fieldHTML(t, f, r, errs) {
     case 'hidden': return '';
     case 'id': return wrap(`<input id="${id}" name="${f.k}" type="number" value="${esc(v ?? '')}" readonly>`);
     case 'ro': return wrap(`<input id="${id}" name="${f.k}" value="${esc(v ?? '')}" readonly tabindex="-1">`);
-    case 'fy': return sel(uniq([...fyList(), v]).sort().reverse().map(y => opt(y, v)).join(''));
+    case 'fy': return sel(fyFirst(uniq([...fyList(), v])).map(y => opt(y, v)).join(''));
     case 'month': return sel(CFG.months.map(m => opt(m, v)).join(''));
     case 'division': return sel((t === 'cheques' ? chequeDivs() : divisions()).map(d => opt(d, v)).join(''));
     case 'range': return sel(rangesOf(r.division).map(x => opt(x, v)).join(''), r.division ? 'Select…' : 'Choose a division first');
@@ -1321,7 +1324,7 @@ function pageModule(key) {
 
 function estimateCompView() {
   const s = state('estcmp'); const years = fyList().filter(y => DB.apo.some(a => a.year === y) || DB.estimates.some(e => e.year === y));
-  if (!s.f.year) s.f.year = years.includes(fyOf(todayISO())) ? fyOf(todayISO()) : years[years.length - 1] || '';
+  if (!s.f.year) s.f.year = fyOf(todayISO());
   const Y = s.f.year;
   const divs = divisions().filter(d => !s.f.division || d === s.f.division);
   let gA = 0, gE = 0, gO = 0, gS = 0;
@@ -1337,7 +1340,7 @@ function estimateCompView() {
   }).join('');
   setTimeout(() => { const root = $('#estcard'); if (!root) return; $$('[data-ef]', root).forEach(sel => sel.onchange = () => { s.f[sel.dataset.ef] = sel.value; render(); }); });
   return `<div class="card" id="estcard"><div class="filters">
-      <label>Financial year<select data-ef="year">${years.slice().reverse().map(y => opt(y, Y)).join('')}</select></label>
+      <label>Financial year<select data-ef="year">${fyFirst(years).map(y => opt(y, Y)).join('')}</select></label>
       <label>Division<select data-ef="division"><option value="">All</option>${divisions().map(d => opt(d, s.f.division)).join('')}</select></label></div>
     <div class="table-wrap" style="max-height:70vh"><table class="data"><thead><tr><th class="nosort">Component</th><th class="nosort num">APO amount</th><th class="nosort num">Estimates within APO</th><th class="nosort num">Balance</th><th class="nosort">Status</th><th class="nosort num">Out of APO (PCCF)</th><th class="nosort num">Spent against estimates</th></tr></thead>
     <tbody>${body || '<tr><td colspan="7" class="empty">No APO or estimates for this selection.</td></tr>'}</tbody>
@@ -1345,7 +1348,7 @@ function estimateCompView() {
 }
 function balanceView() {
   const s = state('bal'); const years = fyList().filter(y => DB.apo.some(a => a.year === y));
-  if (!s.f.year) s.f.year = years[years.length - 1] || '';
+  if (!s.f.year) s.f.year = fyOf(todayISO());
   const apo = DB.apo.filter(a => (!s.f.year || a.year === s.f.year) && (!s.f.division || a.division === s.f.division) && (!s.f.component || a.component === s.f.component));
   const sp = spentMap();
   const comps = uniq(apo.map(a => a.component)).sort();
@@ -1362,7 +1365,7 @@ function balanceView() {
     $$('[data-bf]', root).forEach(sel => sel.onchange = () => { s.f[sel.dataset.bf] = sel.value; render(); });
   });
   return `<div class="card" id="balcard"><div class="filters">
-      <label>Financial year<select data-bf="year">${years.slice().reverse().map(y => opt(y, s.f.year)).join('')}</select></label>
+      <label>Financial year<select data-bf="year">${fyFirst(years).map(y => opt(y, s.f.year)).join('')}</select></label>
       <label>Division<select data-bf="division"><option value="">All</option>${divisions().map(d => opt(d, s.f.division)).join('')}</select></label>
       <label>Component<select data-bf="component"><option value="">All</option>${components().map(d => opt(d, s.f.component)).join('')}</select></label></div>
     <div class="table-wrap" style="max-height:70vh"><table class="data"><thead><tr><th class="nosort">APO ID</th><th class="nosort">Division</th><th class="nosort">Activity</th><th class="nosort">Name of the work</th><th class="nosort num">APO amount</th><th class="nosort num">Spent</th><th class="nosort num">Balance</th><th class="nosort">Utilisation</th></tr></thead>
@@ -1427,7 +1430,7 @@ function pageDashboard() {
 
   $('#main').innerHTML = `<div class="page-head"><div><h2>Scheme summary</h2><p>Planned amounts (APO), spending, receipts and cheques at a glance. Choose a financial year, period (from and to month) and division.</p></div></div>
   <div class="card" style="padding:12px 16px"><div class="filters" style="margin:0">
-    <label>Financial year<select data-df="year"><option value="">All years</option>${ys.slice().reverse().map(y => opt(y, Y)).join('')}</select></label>
+    <label>Financial year<select data-df="year"><option value="">All years</option>${fyFirst(ys).map(y => opt(y, Y)).join('')}</select></label>
     <label>From month<select data-df="from">${CFG.months.map(m => opt(m, Fm)).join('')}</select></label>
     <label>To month<select data-df="to">${CFG.months.map(m => opt(m, Tm)).join('')}</select></label>
     <label>Division<select data-df="division"><option value="">All divisions</option>${divisions().map(d => opt(d, D)).join('')}</select></label>
@@ -1734,7 +1737,7 @@ function pageReports() {
   $('#main').innerHTML = `<div class="page-head"><div><h2>Reports</h2><p>Choose a report and filters. Every report has the official header and totals, and you can print it, save it as PDF, or download it for Excel.</p></div></div>
   <div class="card rep-controls"><div class="filters">
     <label style="flex:1 1 320px">Report<select data-rep style="max-width:none;width:100%">${REPORTS.map(r => opt(r.id, s.rep, r.name)).join('')}</select></label>
-    ${sel('year', 'Financial year', fyList().slice().reverse(), 'All years')}
+    ${sel('year', 'Financial year', fyFirst(), 'All years')}
     ${rep.id !== 'apo' ? sel('from', 'From month', CFG.months, null) + sel('to', 'To month', CFG.months, null) : ''}
     ${sel('division', 'Division', rep.id === 'chqReg' ? chequeDivs() : divisions())}
     ${has('range') ? sel('range', 'Range', F.division ? rangesOf(F.division) : uniq(Object.keys(CFG.divisions).flatMap(rangesOf))) : ''}
