@@ -454,6 +454,8 @@ function inrShort(v) {
   return `${s}₹${nf2.format(a / 1e5)} L`;
 }
 const lakh = v => nf2.format(num(v) / 1e5) + ' lakh';
+/* Other spellings of division names found in imported sheets */
+const DIV_ALIAS = { nsagar: 'Nagarjunasagar', nagarjunsagar: 'Nagarjunasagar', nagarjunasagar: 'Nagarjunasagar' };
 const MON3 = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const MONFULL = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 function fmtDate(iso) { if (!iso) return ''; const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso); if (!m) return esc(iso); return `${m[3]}-${MON3[+m[2] - 1]}-${m[1]}`; }
@@ -620,6 +622,8 @@ function rowsToRecords(t, rows) {
       else if (f.t === 'money') o[f.k] = t === 'apo' && f.k === 'fin' ? parseFin(v, true) : parseFin(v, false);
       else if (f.t === 'num') o[f.k] = v === '' ? null : num(v);
       else if (f.t === 'date') o[f.k] = parseDate(v);
+      else if (f.t === 'month') { const mi = MON3.findIndex(x => x.toLowerCase() === String(v).trim().slice(0, 3).toLowerCase()); o[f.k] = v === '' || mi < 0 ? String(v) : MONFULL[mi]; }
+      else if (f.t === 'division') { const d = Object.keys(CFG.divisions).find(x => low(x) === low(v)) || DIV_ALIAS[low(v).replace(/[^a-z]/g, '')]; o[f.k] = d || String(v); }
       else if (f.t === 'bool') o[f.k] = v === true || /^(true|yes|y|1)$/i.test(String(v));
       else if (f.t === 'apostatus') o[f.k] = /out/i.test(String(v)) ? CFG.apoOut : CFG.apoIn;
       else o[f.k] = String(v);
@@ -650,12 +654,14 @@ function relink(t, recs) {
 function importInto(t, rows, mode) {
   const { recs, missing } = rowsToRecords(t, rows);
   if (!recs.length) throw new Error('No data rows found.');
+  const before = DB[t];
   if (mode === 'replace') { DB[t] = []; }
   relink(t, recs);
   let added = 0, updated = 0;
   const byId = new Map(DB[t].map((r, i) => [+r.id, i]));
   recs.forEach(r => { if (byId.has(+r.id)) { DB[t][byId.get(+r.id)] = r; updated++; } else { DB[t].push(r); byId.set(+r.id, DB[t].length - 1); added++; } });
-  return { added, updated, missing };
+  const ids = new Set(recs.map(r => +r.id));
+  return { added, updated, missing, recs, removed: mode === 'replace' ? before.filter(r => !ids.has(+r.id)) : [] };
 }
 
 /* ======================= MODULE DEFINITIONS ======================= */
@@ -1274,7 +1280,12 @@ function moduleImport(t) {
     const file = $('#imp_file', bg).files[0]; if (!file) { toast('Choose a CSV file.', true); return false; }
     const mode = $('#imp_mode', bg).value;
     file.text().then(txt => {
-      try { const res = importInto(t, parseCSV(txt), mode); saveDB(); render(); toast(`Imported: ${res.added} added, ${res.updated} updated.` + (res.missing.length ? ` Columns not found: ${res.missing.join(', ')}.` : '')); }
+      try {
+        const res = importInto(t, parseCSV(txt), mode); saveDB();
+        /* send the imported rows to the Google Sheet as well (the sheet is the master copy) */
+        enqueue([...res.removed.map(r => ({ t, id: r.id, del: true, headers: [], row: [] })), ...res.recs.map(r => opUpsert(t, r))]);
+        render(); toast(`Imported: ${res.added} added, ${res.updated} updated${res.removed.length ? `, ${res.removed.length} removed` : ''}. Sending to Google Sheets…` + (res.missing.length ? ` Columns not found: ${res.missing.join(', ')}.` : ''));
+      }
       catch (e) { toast('Import failed: ' + e.message, true); }
     });
   } }]);
@@ -1485,7 +1496,7 @@ async function callSheets(url, opts) {
 }
 async function flushQueue() {
   const c = syncCfg(); if (!c.url) { setSync('off'); return true; }
-  const q = queue(); if (!q.length) return true; if (SYNC.busy || !AUTH) return false;
+  const q = queue().slice(0, 40); if (!q.length) return true; if (SYNC.busy || !AUTH) return false;
   SYNC.busy = true; setSync('busy');
   try {
     await callSheets(c.url, { method: 'POST', body: JSON.stringify({ action: 'ops', token: c.token || '', session: AUTH.session, ops: q }) });
