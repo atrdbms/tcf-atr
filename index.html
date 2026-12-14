@@ -543,6 +543,8 @@ const isOutApo = r => r.apoStatus === CFG.apoOut;
 const apoComps = (y, d) => uniq(DB.apo.filter(a => a.year === y && a.division === d).map(a => a.component)).sort();
 const apoCompAmount = (y, d, c) => DB.apo.filter(a => a.year === y && a.division === d && a.component === c).reduce((s, a) => s + num(a.fin), 0);
 const estCompAmount = (y, d, c, exceptId) => DB.estimates.filter(e => e.year === y && e.division === d && e.component === c && !isOutApo(e) && refOf(e) !== +exceptId).reduce((s, e) => s + num(e.fin), 0);
+/* Cheques can also be issued to "Self" (by the Foundation itself), besides the divisions */
+const chequeDivs = () => uniq([...divisions(), 'Self', ...DB.cheques.map(c => c.division)]);
 const rangesOf = d => uniq([...(CFG.divisions[d]?.ranges || []), ...DB.revenueItems.filter(r => r.division === d).map(r => r.range), ...DB.expenditure.filter(r => r.division === d).map(r => r.range)]);
 
 /* ======================= UI HELPERS ======================= */
@@ -764,7 +766,7 @@ const MODS = {
   cheques: {
     title: 'Cheques Issued', nav: 'Cheques Issued', n: '4',
     intro: 'Cheques issued to divisions, with reimbursement status and the scheme reimbursed.',
-    filters: ['year', 'division', 'month', 'reimb'],
+    filters: ['year', 'chqdiv', 'month', 'reimb'],
     search: ['chequeNo', 'schemeReimb', 'proceeding', 'id'],
     cols: [
       { k: 'id', h: 'ID', cls: 'nowrap' }, { k: 'year', h: 'Year', cls: 'nowrap' }, { k: 'month', h: 'Month', sortBy: r => monthIdx(r.month) },
@@ -859,6 +861,7 @@ const FILTER_DEF = {
   mode: { label: 'Mode', opts: () => uniq([...CFG.modes, ...DB.receipts.map(r => r.mode)]), test: (r, v) => r.mode === v },
   revitem: { label: 'Revenue item', opts: s => uniq(DB.revenueItems.filter(i => (!s.f.division || i.division === s.f.division) && (!s.f.range || i.range === s.f.range)).map(i => i.activity)).sort(), test: (r, v) => r.activity === v },
   reimb: { label: 'Reimbursement', opts: () => ['Yes', 'No'], test: (r, v) => (v === 'Yes') === !!r.reimbursement },
+  chqdiv: { label: 'Division', opts: () => chequeDivs(), test: (r, v) => r.division === v },
   apostatus: { label: 'APO', opts: () => [CFG.apoIn, CFG.apoOut], test: (r, v) => (r.apoStatus || CFG.apoIn) === v },
   link: { label: 'Linked to', opts: () => ['Estimate', 'APO work (older entries)', 'Not linked'], test: (r, v) => v === 'Estimate' ? !!estById(r.estimateId) : v === 'Not linked' ? !expLinked(r) : !estById(r.estimateId) && !!(r.apoId && apoById(r.apoId)) },
 };
@@ -969,7 +972,7 @@ function fieldHTML(t, f, r, errs) {
     case 'ro': return wrap(`<input id="${id}" name="${f.k}" value="${esc(v ?? '')}" readonly tabindex="-1">`);
     case 'fy': return sel(uniq([...fyList(), v]).sort().reverse().map(y => opt(y, v)).join(''));
     case 'month': return sel(CFG.months.map(m => opt(m, v)).join(''));
-    case 'division': return sel(divisions().map(d => opt(d, v)).join(''));
+    case 'division': return sel((t === 'cheques' ? chequeDivs() : divisions()).map(d => opt(d, v)).join(''));
     case 'range': return sel(rangesOf(r.division).map(x => opt(x, v)).join(''), r.division ? 'Select…' : 'Choose a division first');
     case 'component': return sel(components().map(c => opt(c, v)).join(''));
     case 'activity': return sel(DB.activities.filter(a => a.component === r.component).map(a => opt(a.activity, v)).join(''), r.component ? 'Select…' : 'Choose a component first');
@@ -1412,6 +1415,8 @@ function pageDashboard() {
     const f = a => a.filter(r => r.division === d);
     const p = sum(f(apo), 'fin'), pc = sum(f(pcc), 'fin'); return { d, p, pc, e: sum(f(exp), 'fin'), b: p + pc - sum(f(expToDate), 'fin'), r: sum(f(rec), 'fin'), c: sum(f(chq), 'amount') };
   });
+  /* Self cheques (and any other non-division payee) get their own row so the cheque total adds up */
+  if (!D) chequeDivs().filter(d => !divisions().includes(d)).forEach(d => { const c = sum(chq.filter(r => r.division === d), 'amount'); if (c) divRows.push({ d, p: 0, pc: 0, e: 0, b: 0, r: 0, c }); });
   const byMonth = (arr, k) => CFG.months.map(m => ({ name: m, v: arr.filter(r => r.month === m).reduce((x, r) => x + num(r[k]), 0) }));
   const recMonths = byMonth(recYD, 'fin'), chqMonths = byMonth(chqYD, 'amount');
   const items = {}; rec.forEach(r => items[r.activity] = (items[r.activity] || 0) + num(r.fin));
@@ -1579,6 +1584,7 @@ function buildReport(id, F) {
       const ap = sumBy(repFilterRows('apo', G, { noMonth: 1 }), 'fin'), pc = sumBy(pccfRows(G), 'fin'), ex = sumBy(repFilterRows('expenditure', G), 'fin'), exc = sumBy(repFilterRows('expenditure', { ...G, from: 'April' }), 'fin');
       return [d, ap, pc, ap + pc, ex, ap + pc - exc, ap + pc ? exc / (ap + pc) * 100 : 0, sumBy(repFilterRows('receipts', G), 'fin'), sumBy(repFilterRows('cheques', G), 'amount'), sumBy(repFilterRows('cheques', G).filter(c => c.reimbursement), 'amount')];
     });
+    if (!F.division) chequeDivs().filter(d => !divisions().includes(d)).forEach(d => { const L = repFilterRows('cheques', { ...F, division: d }); if (L.length) rows.push([d + ' (cheques only)', 0, 0, 0, 0, 0, 0, 0, sumBy(L, 'amount'), sumBy(L.filter(c => c.reimbursement), 'amount')]); });
     const tot = [1, 2, 3, 4, 5, 7, 8, 9].reduce((o, i) => (o[i] = rows.reduce((s, r) => s + r[i], 0), o), ['Total']);
     tot[6] = tot[3] ? (tot[3] - tot[5]) / tot[3] * 100 : 0;
     /* APO has no month: with a period chosen, balance and utilisation use spending from April to the end of the period. */
@@ -1729,7 +1735,7 @@ function pageReports() {
     <label style="flex:1 1 320px">Report<select data-rep style="max-width:none;width:100%">${REPORTS.map(r => opt(r.id, s.rep, r.name)).join('')}</select></label>
     ${sel('year', 'Financial year', fyList().slice().reverse(), 'All years')}
     ${rep.id !== 'apo' ? sel('from', 'From month', CFG.months, null) + sel('to', 'To month', CFG.months, null) : ''}
-    ${sel('division', 'Division', divisions())}
+    ${sel('division', 'Division', rep.id === 'chqReg' ? chequeDivs() : divisions())}
     ${has('range') ? sel('range', 'Range', F.division ? rangesOf(F.division) : uniq(Object.keys(CFG.divisions).flatMap(rangesOf))) : ''}
     ${has('component') ? sel('component', 'Component', components()) : ''}
     ${has('revitem') ? sel('revitem', 'Revenue item', uniq(DB.receipts.filter(r => (!F.year || r.year === F.year) && (!F.division || r.division === F.division) && (!F.range || r.range === F.range)).map(r => r.activity)).sort()) : ''}
