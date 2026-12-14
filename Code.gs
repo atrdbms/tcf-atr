@@ -221,3 +221,12 @@ function doPost(e) {
     lock.releaseLock();
   }
 }
+
+/** Run this once from the editor (select "authorize" at the top, then Run) to give the script
+ *  the permissions it needs for reading estimate copies. Then deploy a New version. */
+function authorize() {
+  UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/about?fields=user', { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true });
+  DocumentApp.getActiveDocument;
+  DriveApp.getRootFolder();
+  Logger.log('Permissions are OK.');
+}
