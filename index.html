@@ -1383,7 +1383,8 @@ function colsHTML(items, cls = '', hi = []) {
 function pageDashboard() {
   const s = state('dash'); const ys = fyList();
   /* Default year = latest APO year; picked again once the data has loaded after sign-in */
-  if (s.f.year === undefined || (s.autoYear && !DB.apo.some(a => a.year === s.f.year))) { s.autoYear = true; const apoYears = uniq(DB.apo.map(a => a.year)).sort(); s.f.year = apoYears[apoYears.length - 1] || ys[ys.length - 1]; }
+  /* Opens on the running financial year (April to March); can be changed */
+  if (s.f.year === undefined) s.f.year = fyOf(todayISO());
   const Y = s.f.year, D = s.f.division;
   let fi = CFG.months.indexOf(s.f.from || 'April'), ti = CFG.months.indexOf(s.f.to || 'March');
   if (fi < 0) fi = 0; if (ti < 0) ti = 11; if (ti < fi) ti = fi;
@@ -1725,7 +1726,7 @@ function reportCSV(rep, F, S) {
 function pageReports() {
   const s = state('reports'); const F = s.f;
   if (!s.rep) s.rep = 'consolidated';
-  if (F.year === undefined || (s.autoYear && !DB.apo.some(a => a.year === F.year))) { s.autoYear = true; const ay = uniq(DB.apo.map(a => a.year)).sort(); F.year = ay[ay.length - 1] || fyOf(todayISO()); }
+  if (F.year === undefined) F.year = fyOf(todayISO());
   const rep = REPORTS.find(r => r.id === s.rep);
   const has = k => rep.f.includes(k);
   const S = buildReport(rep.id, F);
