@@ -4,8 +4,9 @@ A web app for the Tiger Conservation Foundation Scheme's finance records: **Acti
 
 Live site: https://atrdbms.github.io/tcf-atr/
 
-- Expenditure is recorded against approved APO works, and the app shows the APO amount, the amount spent and the remaining balance.
+- Older expenditure entries are linked to APO works, with the APO amount, amount spent and balance.
 - Receipts are recorded against Revenue Items.
+- Expenditure is entered against a sanctioned estimate (one with an SO No) and cannot go above the estimate amount. Older entries stay linked to their APO work.
 - Estimates can only use components approved in the APO for that division and year. The app warns when a component's estimates go above its APO amount. Emergency works approved by the PCCF are entered as "Out of APO (PCCF approved)" with the approval letter number, date and an uploaded copy (saved to the Drive folder "TCF PCCF approval letters").
 
 ## Logins and roles
