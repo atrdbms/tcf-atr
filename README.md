@@ -14,11 +14,10 @@ Live site: https://atrdbms.github.io/tcf-atr/
 - **Technical (records verify)**: add, edit and delete records. Cannot create users.
 - **Data entry**: add and edit records only.
 - Sign-in is checked by the Apps Script, which also refuses deletes from Data entry logins. Users are kept in the script's properties, not in a sheet. A sign-in lasts 7 days.
-- The site is also behind the StatiCrypt page password, so staff type the site password first and then their own login.
+- There is no separate site password. The page holds no records: data loads from the sheets only after a valid sign-in, and signing out removes the copy from the browser.
 - The Summary page shows totals, component utilisation, a division summary and monthly charts.
 
 ## Data and automatic sync
-- `index.html` contains a snapshot of the Google Sheets taken on 20-Nov-2026, so it works even before sync is set up.
 - With `Code.gs` deployed as a Google Apps Script web app, sync is automatic. Every save or delete is written to the matching sheet row. The site loads the latest sheet data when it opens and every 5 minutes after that. Changes made while offline are queued and sent later.
 - Expenditure rows get an **APO ID** column and receipts get a **Revenue Item ID** column, so the links survive the trip through the sheets.
 
