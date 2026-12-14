@@ -226,7 +226,7 @@ function doPost(e) {
  *  the permissions it needs for reading estimate copies. Then deploy a New version. */
 function authorize() {
   UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/about?fields=user', { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true });
-  DocumentApp.getActiveDocument;
+  DriveApp.getFileById(DocumentApp.create('tcf-permission-test').getId()).setTrashed(true);
   DriveApp.getRootFolder();
   Logger.log('Permissions are OK.');
 }
