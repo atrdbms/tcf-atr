@@ -21,7 +21,7 @@ Live site: https://atrdbms.github.io/tcf-atr/
 ## Data and automatic sync
 - With `Code.gs` deployed as a Google Apps Script web app, sync is automatic. Every save or delete is written to the matching sheet row. The site loads the latest sheet data when it opens and every 5 minutes after that. Changes made while offline are queued and sent later.
 - Expenditure rows get an **APO ID** column and receipts get a **Revenue Item ID** column, so the links survive the trip through the sheets.
-- **Import CSV** never adds an entry that is already saved. Rows are matched by ID first, then by their details (receipts: date, revenue item, amount and receipt no). A check screen lists new, changed and skipped rows before anything is saved, and a skipped row can be ticked if it is really a separate entry.
+- **Import CSV** never adds an entry that is already saved. Rows are matched by ID first, then by their details (receipts: date, revenue item, amount and receipt no). A check screen lists new, changed and skipped rows before anything is saved, and a skipped row can be ticked if it is really a separate entry. If the latest sheet data cannot be loaded, the import stops and offers "Try again".
 
 ### One-time setup
 1. At script.google.com, signed in as the owner of the sheets, create a New project and paste `Code.gs`. Then set `TOKEN` and `ADMIN_PASSWORD`. (To update an existing script: paste the new `Code.gs`, then Deploy → Manage deployments → Edit → Version: New version → Deploy, so the `/exec` URL stays the same.)
