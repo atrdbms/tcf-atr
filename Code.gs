@@ -16,6 +16,7 @@ const ADMIN_PASSWORD = 'CHANGE-THIS-PASSWORD';
 const SESSION_DAYS = 7;                                // a sign-in lasts this many days
 const LETTER_FOLDER = 'TCF PCCF approval letters';     // Drive folder for uploaded letters
 const ESTIMATE_FOLDER = 'TCF estimate copies';          // Drive folder for uploaded estimate copies
+const VOUCHER_FOLDER = 'TCF voucher scans';             // Drive folder for voucher scans: a folder for each division, in it one for each month. Not shared by link
 
 /* What each role may do. Data entry: add, and edit until a record is verified. Technical: add, edit, delete and verify. Admin: all, plus users. */
 const ROLES = { admin: { del: true, verify: true, users: true }, technical: { del: true, verify: true }, dataentry: {} };
@@ -244,6 +245,42 @@ function folder_(name) {
   return it.hasNext() ? it.next() : DriveApp.createFolder(name);
 }
 
+/** The folder for voucher scans, made beside the estimate copies folder the first time */
+function voucherFolder_() {
+  const it = DriveApp.getFoldersByName(VOUCHER_FOLDER);
+  while (it.hasNext()) { const f = it.next(); if (!f.isTrashed()) return f; }
+  const up = folder_(ESTIMATE_FOLDER).getParents();
+  return (up.hasNext() ? up.next() : DriveApp).createFolder(VOUCHER_FOLDER);
+}
+function subFolder_(parent, name) {
+  const it = parent.getFoldersByName(name);
+  while (it.hasNext()) { const f = it.next(); if (!f.isTrashed()) return f; }
+  return parent.createFolder(name);
+}
+/** Keeps the scan of a voucher as division / month / voucher number, e.g. Achampet / December-26 / DFO007-001.pdf. With body.file, a scan kept earlier only gets its new voucher number. */
+function voucherScan_(body, who) {
+  const division = DIVISIONS.filter(function (d) { return sameDiv_(d, body.division); })[0];
+  if (!division || !/^(January|February|March|April|May|June|July|August|September|October|November|December)-\d{2}$/.test(body.month || '')) return { ok: false, error: 'The division or month of the voucher is missing.' };
+  if (who.division && !sameDiv_(who.division, division)) return { ok: false, error: 'Your login is for ' + who.division + ' division only.' };
+  const name = String(body.voucherNo || 'voucher').replace(/[\\\/:*?"<>|]/g, '-').slice(0, 80);
+  const lock = LockService.getScriptLock();   // two uploads together must not make the same folder twice
+  lock.waitLock(30000);
+  let dir;
+  try { dir = subFolder_(subFolder_(voucherFolder_(), division), body.month); } finally { lock.releaseLock(); }
+  let f;
+  if (body.file) {
+    f = DriveApp.getFileById(String(body.file));
+    const up = f.getParents();
+    if (!up.hasNext() || up.next().getId() !== dir.getId()) return { ok: false, error: 'That scan is not in the voucher folder.' };
+    f.setName(name + (/\.\w+$/.exec(f.getName()) || [''])[0]);
+  } else {
+    const ext = { 'application/pdf': '.pdf', 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif', 'image/bmp': '.bmp', 'image/tiff': '.tif' }[body.mime];
+    if (!ext) return { ok: false, error: 'Only PDF and photo files can be kept.' };
+    f = dir.createFile(Utilities.newBlob(Utilities.base64Decode(body.data), body.mime, name + ext));
+  }
+  return { ok: true, url: f.getUrl(), file: f.getId() };
+}
+
 /** Reads the text of a scanned PDF or photo with Google Drive's OCR: a temporary Google Doc copy is made, read and deleted. */
 function ocrText_(blob) {
   const token = ScriptApp.getOAuthToken();
@@ -288,10 +325,14 @@ function doPost(e) {
     } catch (err) { return out_({ ok: false, error: String(err.message || err) }); }
   }
 
-  if (body.action === 'ocrVoucher') {       // text of a scanned voucher, for filling Expenditure (the scan itself is not kept)
+  if (body.action === 'ocrVoucher') {       // text of a scanned voucher, for filling Expenditure (the scan is kept only when the voucher is saved: voucherScan)
     try {
       return out_({ ok: true, text: ocrText_(Utilities.newBlob(Utilities.base64Decode(body.data), body.mime || 'application/pdf', String(body.name || 'voucher'))) });
     } catch (err) { return out_({ ok: false, error: String(err.message || err) }); }
+  }
+
+  if (body.action === 'voucherScan') {      // scan of a voucher being saved → Drive; not shared by link
+    try { return out_(voucherScan_(body, who)); } catch (err) { return out_({ ok: false, error: String(err.message || err) }); }
   }
 
   if (body.action === 'passChange') return changePassword_(who, body);
@@ -357,5 +398,6 @@ function authorize() {
   UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/about?fields=user', { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true });
   DriveApp.getFileById(DocumentApp.create('tcf-permission-test').getId()).setTrashed(true);
   DriveApp.getRootFolder();
-  Logger.log('Permissions are OK.');
+  const f = voucherFolder_();
+  Logger.log('Permissions are OK. Voucher scans are kept in the folder "' + f.getName() + '": ' + f.getUrl());
 }
