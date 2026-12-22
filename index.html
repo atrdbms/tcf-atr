@@ -2713,7 +2713,7 @@ function applyAuth() {
   document.body.classList.toggle('locked', !AUTH);
   $('#login').hidden = !!AUTH;
   const w = $('#whoami');
-  if (AUTH) { w.hidden = false; w.innerHTML = `${esc(AUTH.name || AUTH.user)} · ${esc(CFG.roles[AUTH.role] || AUTH.role)}${myDiv() ? ` · <b>${esc(myDiv())} division</b>` : ''}<button type="button" id="signOut">Sign out</button>`; $('#signOut').onclick = () => signOut(); }
+  if (AUTH) { w.hidden = false; w.innerHTML = `${esc(AUTH.name || AUTH.user)} · ${esc(CFG.roles[AUTH.role] || AUTH.role)}${myDiv() ? ` · <b>${esc(myDiv())} division</b>` : ''}${AUTH.role === 'admin' ? '' : '<button type="button" id="chgPass">Change password</button>'}<button type="button" id="signOut">Sign out</button>`; if ($('#chgPass')) $('#chgPass').onclick = passwordForm; $('#signOut').onclick = () => signOut(); }
   else { w.hidden = true; setTimeout(() => $('#login [name=user]')?.focus()); }
   $$('[data-adminonly]').forEach(a => a.hidden = !can('users'));
 }
@@ -2777,6 +2777,32 @@ function pageUsers() {
     $$('[data-udel]').forEach(b => b.onclick = () => confirmBox('Remove user?', `Remove the login <b>${esc(b.dataset.udel)}</b>? They will be signed out and can no longer sign in.`, 'Remove', () => { usersCall({ action: 'userDelete', user: b.dataset.udel }).then(() => { toast('User removed.'); pageUsers(); }).catch(e => toast(e.message, true)); }));
   }).catch(e => { $('#uCard').innerHTML = `<div class="notice bad">Could not load users: ${esc(e.message)}</div>`; });
 }
+/* A signed-in user changes their own password. The Admin's is set in the Apps Script. */
+function passwordForm() {
+  const f = (id, label, ac, help) => `<div class="f full"><label for="${id}">${label} <span class="req">*</span></label><input id="${id}" type="password" autocomplete="${ac}">${help ? `<span class="help">${help}</span>` : ''}</div>`;
+  const bg = modal('Change my password', `<form class="form" novalidate><input type="text" value="${esc(AUTH.user)}" autocomplete="username" hidden>${f('p_old', 'Present password', 'current-password')}${f('p_new', 'New password', 'new-password', 'At least 6 characters.')}${f('p_two', 'New password again', 'new-password')}
+    <button type="submit" hidden></button></form><p class="hint">Other computers and phones signed in as <b>${esc(AUTH.user)}</b> will have to sign in again with the new password.</p><div class="neg" role="alert" data-perr></div>`,
+    [{ label: 'Cancel' }, { label: 'Change password', cls: 'primary', onClick: () => { save(); return false; } }], 'sm');
+  const btn = $('footer .primary', bg), err = $('[data-perr]', bg), me = AUTH;
+  $('form', bg).onsubmit = e => { e.preventDefault(); save(); };
+  $('#p_old', bg).focus();
+  async function save() {
+    if (btn.disabled) return;
+    const old = $('#p_old', bg).value, pass = $('#p_new', bg).value;
+    err.textContent = !old ? 'Enter your present password.' : pass.length < 6 ? 'The new password must be at least 6 characters.' : pass !== $('#p_two', bg).value ? 'The two new passwords are not the same.' : pass === old ? 'The new password is the same as the present one.' : '';
+    if (err.textContent) return;
+    btn.disabled = true; btn.textContent = 'Changing…';
+    try {
+      const j = await usersCall({ action: 'passChange', old, pass });
+      if (AUTH !== me) return;
+      AUTH.session = j.session; AUTH.exp = j.exp; localStorage.setItem(CFG.authKey, JSON.stringify(AUTH));
+      $('.x', bg).click(); toast('Password changed. Use the new one next time you sign in.');
+    } catch (e) {
+      err.textContent = e.message === 'Not allowed.' ? 'The password could not be changed: the Admin has to update the Google Apps Script with the new Code.gs first.' : e.message;
+      btn.disabled = false; btn.textContent = 'Change password';
+    }
+  }
+}
 function userForm(u, divs) {
   const roleOpts = ['dataentry', 'technical'].map(k => opt(k, u?.role || 'dataentry', CFG.roles[k])).join('');
   modal(u ? 'Edit user · ' + u.user : 'New user', `<form class="form" novalidate>
@@ -2784,7 +2810,7 @@ function userForm(u, divs) {
     <div class="f"><label for="u_name">Full name</label><input id="u_name" value="${esc(u?.name || '')}"></div>
     <div class="f"><label for="u_role">Role <span class="req">*</span></label><select id="u_role">${roleOpts}</select></div>
     ${divs ? `<div class="f"><label for="u_div">Division</label><select id="u_div"><option value="">All divisions</option>${divs.map(d => opt(d, u?.division || '')).join('')}</select><span class="help">${u ? 'After a change the user has to sign in again. The password stays the same.' : 'With one division, only its records and reports are shown and accepted.'}</span></div>` : ''}
-    <div class="f"><label for="u_pass">${u ? 'New password (leave blank to keep)' : 'Password <span class="req">*</span>'}</label><input id="u_pass" type="text" autocomplete="new-password"><span class="help">At least 6 characters. Give it to the user privately.</span></div>
+    <div class="f"><label for="u_pass">${u ? 'New password (leave blank to keep)' : 'Password <span class="req">*</span>'}</label><input id="u_pass" type="text" autocomplete="new-password"><span class="help">At least 6 characters. Give it to the user privately. The user can change it after signing in, with “Change password” at the top of the page.</span></div>
   </form>`, [{ label: 'Cancel' }, { label: u ? 'Save changes' : 'Create user', cls: 'primary', onClick: bg => {
     const user = $('#u_user', bg).value.trim().toLowerCase(), pass = $('#u_pass', bg).value;
     if (!/^[a-z0-9._-]{3,30}$/.test(user)) { toast('User name: 3 to 30 letters, numbers, dot, dash or underscore.', true); return false; }

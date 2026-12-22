@@ -60,12 +60,12 @@ function hash_(salt, pass) {
 function b64_(s) { return Utilities.base64EncodeWebSafe(s, Utilities.Charset.UTF_8); }
 function sign_(payload) { return Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(payload, secret_())); }
 
-function makeSession_(user, role, division) {
+function makeSession_(user, role, division, passAt) {
   const exp = Date.now() + SESSION_DAYS * 86400000;
-  const payload = user + '|' + role + '|' + exp + '|' + (division || '');
+  const payload = user + '|' + role + '|' + exp + '|' + (division || '') + '|' + (passAt || '');
   return { session: b64_(payload) + '.' + sign_(payload), exp: exp };
 }
-/** Returns { user, role, division } for a valid session, or null. A removed user, or a changed role or division, ends old sessions. */
+/** Returns { user, role, division } for a valid session, or null. A removed user, or a changed role, division or password, ends old sessions. */
 function checkSession_(token) {
   if (!token || String(token).indexOf('.') < 0) return null;
   const parts = String(token).split('.');
@@ -76,7 +76,7 @@ function checkSession_(token) {
   if (+p[2] < Date.now()) return null;
   if (p[0] === ADMIN_USER) return p[1] === 'admin' ? { user: p[0], role: 'admin', division: '' } : null;
   const u = users_()[p[0]];
-  if (!u || u.role !== p[1] || (u.division || '') !== (p[3] || '')) return null;
+  if (!u || u.role !== p[1] || (u.division || '') !== (p[3] || '') || String(u.passAt || '') !== (p[4] || '')) return null;
   return { user: p[0], role: p[1], division: u.division || '' };
 }
 
@@ -88,13 +88,31 @@ function login_(body) {
   }
   const u = users_()[user];
   if (u && hash_(u.salt, pass) === u.hash) {
-    const s = makeSession_(user, u.role, u.division);
+    const s = makeSession_(user, u.role, u.division, u.passAt);
     return out_({ ok: true, user: user, name: u.name || user, role: u.role, division: u.division || '', series: u.series || 0, session: s.session, exp: s.exp });
   }
   Utilities.sleep(1500);   // slow down password guessing
   if (user === ADMIN_USER && ADMIN_PASSWORD === 'CHANGE-THIS-PASSWORD') return out_({ ok: false, error: 'Set ADMIN_PASSWORD in the Apps Script and deploy a new version first.' });
   return out_({ ok: false, error: 'Wrong user name or password.' });
 }
+
+/** A signed-in user changes their own password. The Admin's password is ADMIN_PASSWORD above and is changed there. */
+function changePassword_(who, body) {
+  if (who.user === ADMIN_USER) return out_({ ok: false, error: 'The Admin password is changed in the Apps Script (ADMIN_PASSWORD).' });
+  const pass = String(body.pass || '');
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const all = users_(), u = all[who.user];
+    if (!u || hash_(u.salt, String(body.old || '')) !== u.hash) { Utilities.sleep(1500); return out_({ ok: false, error: 'The present password is wrong.' }); }
+    if (pass.length < 6) return out_({ ok: false, error: 'Password must be at least 6 characters.' });
+    if (pass === String(body.old)) return out_({ ok: false, error: 'The new password is the same as the present one.' });
+    setPassword_(u, pass); saveUsers_(all);
+    const s = makeSession_(who.user, u.role, u.division, u.passAt);   // this browser stays signed in, others have to sign in again
+    return out_({ ok: true, session: s.session, exp: s.exp });
+  } finally { lock.releaseLock(); }
+}
+function setPassword_(u, pass) { u.salt = Utilities.getUuid(); u.hash = hash_(u.salt, pass); u.passAt = Date.now(); }
 
 /* ---------- Pull: every sheet as rows of displayed values (first row = headers) ---------- */
 function doGet(e) {
@@ -207,6 +225,8 @@ function doPost(e) {
     } catch (err) { return out_({ ok: false, error: String(err.message || err) }); }
   }
 
+  if (body.action === 'passChange') return changePassword_(who, body);
+
   if (body.action === 'users' || body.action === 'userSave' || body.action === 'userDelete') {
     if (!ROLES[who.role].users) return out_({ ok: false, error: 'Only the Admin can manage users.' });
     const all = users_();
@@ -220,7 +240,7 @@ function doPost(e) {
       u.name = String(body.name || '').slice(0, 80); u.role = body.role;
       if (body.pass) {
         if (String(body.pass).length < 6) return out_({ ok: false, error: 'Password must be at least 6 characters.' });
-        u.salt = Utilities.getUuid(); u.hash = hash_(u.salt, String(body.pass));
+        setPassword_(u, String(body.pass));
       }
       if (!u.hash) return out_({ ok: false, error: 'A password is required.' });
       if (body.division !== undefined) u.division = body.division || '';
