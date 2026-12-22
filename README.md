@@ -24,6 +24,8 @@ Live site: https://atrdbms.github.io/tcf-atr/
 - Expenditure rows get an **APO ID** column and receipts get a **Revenue Item ID** column, so the links survive the trip through the sheets.
 - **Import CSV** never adds an entry that is already saved. Rows are matched by ID first, then by their details (receipts: date, revenue item, amount and receipt no). A check screen lists new, changed and skipped rows before anything is saved, and a skipped row can be ticked if it is really a separate entry. If the latest sheet data cannot be loaded, the import stops and offers "Try again".
 
+- **Component names** are compared with the Activities master list. **Check component names** (Expenditure) lists the saved entries with a name that is not in the list, with the likely right name, and an entry changes only when Correct is pressed. The import check screen does the same for the rows of a CSV file before they are saved.
+
 ### One-time setup
 1. At script.google.com, signed in as the owner of the sheets, create a New project and paste `Code.gs`. Then set `TOKEN` and `ADMIN_PASSWORD`. (To update an existing script: paste the new `Code.gs`, then Deploy → Manage deployments → Edit → Version: New version → Deploy, so the `/exec` URL stays the same.)
 2. Choose Deploy → New deployment → Web app. Set Execute as to **Me** and Who has access to **Anyone**, then copy the `/exec` URL.
