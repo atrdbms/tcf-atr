@@ -17,8 +17,11 @@ const SESSION_DAYS = 7;                                // a sign-in lasts this m
 const LETTER_FOLDER = 'TCF PCCF approval letters';     // Drive folder for uploaded letters
 const ESTIMATE_FOLDER = 'TCF estimate copies';          // Drive folder for uploaded estimate copies
 
-/* What each role may do. Data entry: add and edit. Technical: add, edit and delete. Admin: all, plus users. */
-const ROLES = { admin: { del: true, users: true }, technical: { del: true }, dataentry: {} };
+/* What each role may do. Data entry: add, and edit until a record is verified. Technical: add, edit, delete and verify. Admin: all, plus users. */
+const ROLES = { admin: { del: true, verify: true, users: true }, technical: { del: true, verify: true }, dataentry: {} };
+
+/* Sheets whose records are verified. The Verified column (added on the first verification) says when and by whom; empty = pending. */
+const VERIFY = ['apo', 'expenditure', 'receipts', 'cheques', 'estimates'];
 
 /* A login can be tied to one of these divisions (Users & logins). It then gets, and can change, only that division's rows. */
 const DIVISIONS = ['Amrabad', 'Achampet', 'Nagarjunasagar'];
@@ -108,7 +111,7 @@ function doGet(e) {
       .filter(function (r) { return r.some(function (c) { return String(c).trim() !== ''; }); });
     if (who.division && SHARED.indexOf(k) < 0) data[k] = ownRows_(data[k], who.division);
   });
-  return out_({ ok: true, data: data });
+  return out_({ ok: true, data: data, verify: true });
 }
 
 /** The header row and the rows of one division. A sheet without a Division column gives no rows. */
@@ -118,10 +121,11 @@ function ownRows_(rows, division) {
   return rows.filter(function (r, i) { return i === 0 || (c >= 0 && sameDiv_(r[c], division)); });
 }
 
-/** Row-by-row changes sent automatically by the website on every save / delete. */
+/** Row-by-row changes sent automatically by the website on every save / delete.
+ *  Returns the positions of the changes left out because the record is verified and the login may not verify. */
 function applyOps_(ops, who) {
-  const norm = normHead_;
-  ops.forEach(function (o) {
+  const norm = normHead_, refused = [];
+  ops.forEach(function (o, n) {
     const cfg = SHEETS[o.t];
     if (!cfg) return;
     if (o.del && !ROLES[who.role].del) throw new Error('Your login can add and edit records but not delete them.');
@@ -140,15 +144,69 @@ function applyOps_(ops, who) {
         throw new Error('Your login is for ' + who.division + ' division only. Record ' + o.id + ' in ' + cfg.tab + ' was not changed.');
     }
     if (o.del) { if (at >= 0) sh.deleteRow(at + 2); return; }
+    const vc = VERIFY.indexOf(o.t) >= 0 ? head.map(norm).indexOf('verified') : -1;
+    let stamp = '';                            // of this record, or of the estimate that a new item of work belongs to
+    if (vc >= 0 && at >= 0) stamp = String(sh.getRange(at + 2, vc + 1).getDisplayValues()[0][0]).trim();
+    else if (vc >= 0 && o.t === 'estimates' && last > 1) {
+      const rc = head.map(norm).indexOf('estimate ref'), ref = String(o.row[o.headers.map(norm).indexOf('estimate ref')] || '').trim();
+      if (rc >= 0 && ref) sh.getRange(2, 1, last - 1, head.length).getDisplayValues().forEach(function (r) {
+        if (String(r[rc]).trim() === ref || String(r[idCol]).trim() === ref) stamp = stamp || String(r[vc]).trim();
+      });
+    }
+    if (stamp && !ROLES[who.role].verify) { refused.push(n); return; }
+    const vi = o.headers.map(norm).indexOf('verified');   // only verify_ writes this column
+    if (vi >= 0) { o.headers = o.headers.filter(function (h, i) { return i !== vi; }); o.row = o.row.filter(function (v, i) { return i !== vi; }); }
     o.headers.forEach(function (h) {           // add any new column (e.g. APO ID) to the header row
       if (head.map(norm).indexOf(norm(h)) < 0) { head.push(h); sh.getRange(1, head.length).setValue(h); }
     });
     const keys = head.map(norm);
     const row = at >= 0 ? sh.getRange(at + 2, 1, 1, head.length).getValues()[0] : head.map(function () { return ''; });
     o.headers.forEach(function (h, i) { row[keys.indexOf(norm(h))] = o.row[i]; });
+    if (at < 0 && stamp) row[vc] = stamp;
     if (at >= 0) sh.getRange(at + 2, 1, 1, head.length).setValues([row]);
     else sh.appendRow(row);
   });
+  return refused;
+}
+
+/** Marks records as verified, or as pending again (body.off).
+ *  The first call has no sig: it returns the saved rows and their sig, and changes nothing. The second call sends that sig back,
+ *  and the rows are marked only if they are still the same. All items of work of an estimate are marked together. */
+function verify_(body, who) {
+  const cfg = VERIFY.indexOf(body.t) >= 0 && SHEETS[body.t];
+  if (!cfg) return { ok: false, error: 'These records are not verified.' };
+  if (!ROLES[who.role].verify) return { ok: false, error: 'Only a Technical login or the Admin can verify records.' };
+  const sh = SpreadsheetApp.openById(cfg.id).getSheetByName(cfg.tab);
+  const all = sh.getDataRange().getDisplayValues(), keys = all[0].map(normHead_), text = function (v) { return String(v).trim(); };
+  const idCol = keys.findIndex(function (h) { return h === 'id' || h === 'id no'; });
+  if (idCol < 0) throw new Error('No ID column in ' + cfg.tab);
+  const rc = body.t === 'estimates' ? keys.indexOf('estimate ref') : -1;
+  const group = function (r) { return (rc >= 0 && text(r[rc])) || text(r[idCol]); };
+  const ids = {}, groups = {};
+  (body.ids || []).forEach(function (id) { ids[text(id)] = true; });
+  all.forEach(function (r, i) { if (i && ids[text(r[idCol])]) groups[group(r)] = true; });
+  const at = [];
+  all.forEach(function (r, i) { if (i && text(r[idCol]) && groups[group(r)]) at.push(i); });
+  if (!at.length) return { ok: false, error: 'The record is no longer in the ' + cfg.tab + ' sheet.' };
+  const dc = keys.indexOf('division');
+  if (who.division && at.some(function (i) { return dc < 0 || !sameDiv_(all[i][dc], who.division); })) return { ok: false, error: 'Your login is for ' + who.division + ' division only.' };
+
+  let vc = keys.indexOf('verified');
+  const rows = at.map(function (i) { return all[i]; });
+  const sig = hash_('verify', JSON.stringify(rows.map(function (r) { return r.filter(function (v, c) { return c !== vc; }); })));
+  if (!body.off && body.sig !== sig) return { ok: true, changed: true, rows: [all[0]].concat(rows), sig: sig };
+
+  if (vc < 0) {
+    if (body.off) return { ok: true };
+    vc = keys.length; sh.getRange(1, vc + 1).setValue('Verified');
+  }
+  const name = who.user === ADMIN_USER ? 'Admin' : ((users_()[who.user] || {}).name || who.user);
+  const stamp = body.off ? '' : 'Verified ' + Utilities.formatDate(new Date(), 'Asia/Kolkata', 'dd-MMM-yyyy HH:mm') + ' by ' + name + (name === who.user || who.user === ADMIN_USER ? '' : ' (' + who.user + ')');
+  const first = at[0], col = [];
+  for (let i = first; i <= at[at.length - 1]; i++) col.push([all[i][vc] || '']);
+  at.forEach(function (i) { col[i - first][0] = body.off ? '' : col[i - first][0] || stamp; });
+  sh.getRange(first + 1, vc + 1, col.length, 1).setValues(col);
+  return { ok: true, stamp: stamp };
 }
 
 function folder_(name) {
@@ -237,7 +295,8 @@ function doPost(e) {
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
-    if (body.action === 'ops') { applyOps_(body.ops || [], who); return out_({ ok: true }); }
+    if (body.action === 'ops') return out_({ ok: true, refused: applyOps_(body.ops || [], who) });
+    if (body.action === 'verify') return out_(verify_(body, who));
     if (body.action !== 'push' || !ROLES[who.role].users) return out_({ ok: false, error: 'Not allowed.' });
     const stamp = Utilities.formatDate(new Date(), 'Asia/Kolkata', 'yyyy-MM-dd HHmmss');
     Object.keys(SHEETS).forEach(function (k) {
