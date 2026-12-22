@@ -1073,39 +1073,43 @@ function recDetails(t, r) {
 function deleteRecord(t, r) {
   const name = `${esc(MODS[t].nav)} record <b>${esc(r.id)}</b>`, details = recDetails(t, r);
   modal('Delete record? Step 1 of 2', `<p>Check that this is the ${name} you want to delete.</p><div class="table-wrap"><table class="recinfo">${details}</table></div>`,
-    [{ label: 'Cancel' }, { label: 'Yes, continue', cls: 'danger', onClick: () => { askPassword(); } }], 'sm');
-  function askPassword() {
-    let busy = false;
-    const bg = modal('Delete record? Step 2 of 2', `<p>To delete ${name}, enter the password for your login <b>${esc(AUTH?.user)}</b>. This cannot be undone (unless you restore a backup).</p>
-      <form class="form" novalidate><div class="f full"><label for="del_pass">Your password</label><input id="del_pass" type="password" autocomplete="new-password"><span class="err" id="del_err" role="alert"></span></div></form>`,
-      [{ label: 'Cancel' }, { label: 'Delete', cls: 'danger', onClick: () => { check(); return false; } }], 'sm');
-    const inp = $('#del_pass', bg), err = $('#del_err', bg), btn = $('footer .danger', bg);
-    $('form', bg).onsubmit = e => { e.preventDefault(); check(); };
-    inp.focus();
-    async function check() {
-      if (busy) return;
-      const pass = inp.value, user = AUTH?.user, c = syncCfg();
-      if (!pass) { err.textContent = 'Enter your password.'; inp.focus(); return; }
-      if (!user || !c.url) { err.textContent = 'Your password could not be checked, so the record was not deleted.'; return; }
-      busy = true; btn.disabled = true; btn.textContent = 'Checking…'; err.textContent = '';
-      let fail = '';
-      try {
-        const j = await callSheets(c.url, { method: 'POST', body: JSON.stringify({ action: 'login', user, pass }), signal: AbortSignal.timeout(60000) });
-        if (!j.session || j.user !== user) fail = 'Your password could not be checked, so the record was not deleted.';
-        else if (j.role !== 'admin' && j.role !== 'technical') fail = 'Your login is not allowed to delete records.';
-      } catch (e) { fail = /wrong user name or password/i.test(e.message) ? 'Wrong password. The record was not deleted.' : 'Your password could not be checked, so the record was not deleted. ' + e.message; }
-      if (!bg.isConnected || AUTH?.user !== user) return;   /* cancelled or signed out while checking */
-      busy = false; btn.disabled = false; btn.textContent = 'Delete';
-      if (fail) { err.textContent = fail; inp.value = ''; inp.focus(); return; }
+    [{ label: 'Cancel' }, { label: 'Yes, continue', cls: 'danger', onClick: () => askPassword('Delete record? Step 2 of 2', `To delete ${name}`, 'Delete', 'the record was not deleted', () => {
       /* The sheet data may have been reloaded meanwhile: delete only the record that was shown */
       const now = MODS[t].find ? MODS[t].find(r.id) : DB[t].find(x => String(x.id) === String(r.id));
       const why = !now || recDetails(t, now) !== details ? 'This record was changed or removed by someone else in the meantime, so it was not deleted. Please check it again.' : MODS[t].canDelete?.(now);
-      $('.x', bg).click();
       if (why) { render(); modal('Not deleted', `<p>${esc(why)}</p>`, null, 'sm'); return; }
       if (MODS[t].del) { const ops = MODS[t].del(now); saveDB(); enqueue(ops); }
       else { DB[t] = DB[t].filter(x => x !== now); saveDB(); enqueue([{ t, id: now.id, del: true, headers: [], row: [] }]); }
       toast('Record deleted.'); render();
-    }
+    }) }], 'sm');
+}
+/* Second step of anything that deletes records: onOk runs only after the Apps Script accepts the signed-in user's password.
+   what: "To delete …", not: what did not happen when the password is wrong or can't be checked. */
+function askPassword(title, what, okLabel, not, onOk) {
+  let busy = false;
+  const bg = modal(title, `<p>${what}, enter the password for your login <b>${esc(AUTH?.user)}</b>. This cannot be undone on this site.</p>
+    <form class="form" novalidate><div class="f full"><label for="del_pass">Your password</label><input id="del_pass" type="password" autocomplete="new-password"><span class="err" id="del_err" role="alert"></span></div></form>`,
+    [{ label: 'Cancel' }, { label: okLabel, cls: 'danger', onClick: () => { check(); return false; } }], 'sm');
+  const inp = $('#del_pass', bg), err = $('#del_err', bg), btn = $('footer .danger', bg), unchecked = `Your password could not be checked, so ${not}.`;
+  $('form', bg).onsubmit = e => { e.preventDefault(); check(); };
+  inp.focus();
+  async function check() {
+    if (busy) return;
+    const pass = inp.value, user = AUTH?.user, c = syncCfg();
+    if (!pass) { err.textContent = 'Enter your password.'; inp.focus(); return; }
+    if (!user || !c.url) { err.textContent = unchecked; return; }
+    busy = true; btn.disabled = true; btn.textContent = 'Checking…'; err.textContent = '';
+    let fail = '';
+    try {
+      const j = await callSheets(c.url, { method: 'POST', body: JSON.stringify({ action: 'login', user, pass }), signal: AbortSignal.timeout(60000) });
+      if (!j.session || j.user !== user) fail = unchecked;
+      else if (j.role !== 'admin' && j.role !== 'technical') fail = 'Your login is not allowed to delete records.';
+    } catch (e) { fail = /wrong user name or password/i.test(e.message) ? `Wrong password, so ${not}.` : unchecked + ' ' + e.message; }
+    if (!bg.isConnected || AUTH?.user !== user) return;   /* cancelled or signed out while checking */
+    busy = false; btn.disabled = false; btn.textContent = okLabel;
+    if (fail) { err.textContent = fail; inp.value = ''; inp.focus(); return; }
+    $('.x', bg).click();
+    onOk();
   }
 }
 
@@ -1699,39 +1703,66 @@ async function freshPull(stopped) {
   return SYNC.err || 'The Google Sheet did not answer.';
 }
 /* Nothing can be imported until the file has been compared with the latest sheet data */
-function checkImport(t, rows) {
+function checkImport(t, rows, mode = 'merge') {
   let stop = false;
   const bg = modal(`Import ${MODS[t].nav} from CSV`, '<p>Checking the file against the latest Google Sheet data. This can take up to a minute…</p>', [{ label: 'Cancel', onClick: () => { stop = true; } }], 'sm');
   freshPull(() => stop || !bg.isConnected).then(why => {
     if (stop || !bg.isConnected) return;
     bg.remove();
     if (why) {
-      modal('Could not check for duplicates', `<div class="notice bad">The latest Google Sheet data could not be loaded, so nothing was imported.</div><p>Reason: ${esc(why)}</p>`, [{ label: 'Close' }, { label: 'Try again', cls: 'primary', onClick: () => checkImport(t, rows) }], 'sm');
+      modal('Could not check for duplicates', `<div class="notice bad">The latest Google Sheet data could not be loaded, so nothing was imported.</div><p>Reason: ${esc(why)}</p>`, [{ label: 'Close' }, { label: 'Try again', cls: 'primary', onClick: () => checkImport(t, rows, mode) }], 'sm');
       return;
     }
-    render(); reviewImport(planImport(t, rows));
+    render(); if (mode === 'replace') reviewReplace(t, rows); else reviewImport(planImport(t, rows));
   }).catch(e => { bg.remove(); toast('Import failed: ' + e.message, true); });
 }
 function moduleImport(t) {
   const html = `<p>Import a CSV file downloaded from the Google Sheet (<i>File → Download → Comma-separated values</i>) or exported from this site. Columns are matched by their header names (${FIELDS[t].filter(f => !['hidden', 'ro'].includes(f.t)).map(f => esc(f.h)).join(', ')}).</p>
     <div class="notice info">Entries that are already saved are not added again, even if you import the same file more than once. You will see what is new before anything is saved.</div>
     <div class="form"><div class="f full"><label>CSV file</label><input type="file" accept=".csv,text/csv" id="imp_file"></div>
-    <div class="f full"><label>How to import</label><select id="imp_mode"><option value="merge">Add new rows and update rows with the same ID</option><option value="replace">Replace all ${esc(MODS[t].nav)} records</option></select></div></div>`;
+    <div class="f full"><label>How to import</label><select id="imp_mode"><option value="merge">Add new rows and update rows with the same ID (nothing is deleted)</option><option value="replace">Replace all ${esc(MODS[t].nav)} records (deletes every record that is not in the file)</option></select></div></div>`;
   modal(`Import ${MODS[t].nav} from CSV`, html, [{ label: 'Cancel' }, { label: 'Import', cls: 'primary', onClick: bg => {
     const file = $('#imp_file', bg).files[0]; if (!file) { toast('Choose a CSV file.', true); return false; }
     const mode = $('#imp_mode', bg).value;
     file.text().then(txt => {
       try {
-        const rows = parseCSV(txt);
-        if (mode === 'merge') { checkImport(t, rows); return; }
-        const res = importInto(t, rows, mode); saveDB();
-        /* send the imported rows to the Google Sheet as well (the sheet is the master copy) */
-        enqueue([...res.removed.map(r => ({ t, id: r.id, del: true, headers: [], row: [] })), ...res.recs.map(r => opUpsert(t, r))]);
-        render(); toast(`Imported: ${res.added} added, ${res.updated} updated${res.removed.length ? `, ${res.removed.length} removed` : ''}. Sending to Google Sheets…` + (res.missing.length ? ` Columns not found: ${res.missing.join(', ')}.` : ''));
+        checkImport(t, parseCSV(txt), mode);
       }
       catch (e) { toast('Import failed: ' + e.message, true); }
     });
   } }]);
+}
+/* "Replace all" deletes every saved record that is not in the file. It shows what would be lost, then asks for the password. */
+function planReplace(t, rows) {
+  const base = DB[t]; let res, next;
+  try { res = importInto(t, rows, 'replace'); next = DB[t]; } finally { DB[t] = base; }   /* only worked out here, not saved */
+  const byId = new Map(next.map(r => [+r.id, r]));
+  /* same ID but another entry, for example when the file has no ID column and numbering starts again */
+  const over = base.filter(r => byId.has(+r.id) && impKey(t, byId.get(+r.id)) !== impKey(t, r));
+  return { base, next, res, over };
+}
+function reviewReplace(t, rows) {
+  const { base, next, res, over } = planReplace(t, rows), n = nf0.format, nav = esc(MODS[t].nav), gone = res.removed;
+  const money = FIELDS[t].find(f => f.k === 'fin' || f.k === 'amount'), sum = a => money && a.length ? ` (${inr(a.reduce((s, r) => s + num(r[money.k]), 0))})` : '';
+  const cols = MODS[t].cols.filter(c => !c.k.startsWith('_') && FIELDS[t].some(f => f.k === c.k) && c.k !== 'apoId'), show = cols.filter((c, i) => i < 8 || c.money);
+  const cell = (c, r) => { const v = r[c.k]; return c.money ? inr(v) : c.date ? fmtDate(v) : typeof v === 'boolean' ? (v ? 'Yes' : 'No') : esc(v ?? '') || '—'; };
+  const table = list => `<div class="table-wrap" style="max-height:260px"><table class="data"><thead><tr>${show.map(c => `<th class="nosort${c.money ? ' num' : ''}">${esc(c.h)}</th>`).join('')}</tr></thead><tbody>${list.slice(0, 200).map(r => `<tr>${show.map(c => `<td class="${c.money ? 'num' : c.date ? 'nowrap' : ''}">${cell(c, r)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${list.length > 200 ? `<p class="hint">First 200 of ${n(list.length)} shown.</p>` : ''}`;
+  /* records other entries depend on, which the ✕ button refuses to delete */
+  const kept = new Set(next.map(refOf)), linked = MODS[t].canDelete ? gone.filter(r => !kept.has(refOf(r)) && MODS[t].canDelete({ ...r, id: refOf(r) })).length : 0;
+  const lose = gone.length + over.length, s = k => k === 1 ? '' : 's';
+  const html = `${lose ? `<div class="notice bad"><b>${gone.length ? `${n(gone.length)} of the ${n(base.length)} saved ${nav} record${s(base.length)} will be deleted.</b> They are not in this file.` : `${n(over.length)} saved ${nav} record${s(over.length)} will be overwritten with different details.</b>`} To only add or correct entries, press Cancel and choose “Add new rows and update rows with the same ID”.</div>` : '<div class="notice info">Every saved record is also in this file. Nothing will be deleted.</div>'}
+    ${linked ? `<div class="notice bad"><b>${n(linked)} of the records to be deleted ${linked === 1 ? 'is' : 'are'} used by other entries</b>, which would lose their link.</div>` : ''}${res.missing.length ? `<div class="notice">Columns not found in the file: ${esc(res.missing.join(', '))}.</div>` : ''}
+    <dl class="kv"><dt>Saved now</dt><dd>${n(base.length)}${sum(base)}</dd><dt>In the file</dt><dd>${n(next.length)}${sum(next)}</dd><dt>Will be deleted</dt><dd>${n(gone.length)}${sum(gone)}</dd>${over.length ? `<dt>Same ID, will be overwritten</dt><dd>${n(over.length)}${sum(over)}</dd>` : ''}</dl>
+    ${gone.length ? `<h4>Records that will be deleted</h4>${table(gone)}` : ''}${over.length ? `<h4>Saved records that will be overwritten</h4>${table(over)}` : ''}`;
+  modal(`Replace all ${MODS[t].nav} records? Step 1 of 2`, html, [{ label: 'Cancel' }, { label: lose ? `Continue, lose ${n(lose)} record${s(lose)}` : 'Continue', cls: 'danger', onClick: () => askPassword(`Replace all ${MODS[t].nav} records? Step 2 of 2`,
+    `To replace all ${nav} records${gone.length ? ` and delete <b>${n(gone.length)}</b> of them` : ''}${over.length ? `${gone.length ? ',' : ''} and overwrite <b>${n(over.length)}</b>` : ''}`, 'Replace all', 'nothing was changed', () => {
+      /* the sheet was reloaded meanwhile: show the comparison again */
+      if (DB[t] !== base) { toast('The records were just updated from Google Sheets. Please check again.', true); reviewReplace(t, rows); return; }
+      DB[t] = next; saveDB();
+      /* send the changes to the Google Sheet as well (the sheet is the master copy) */
+      enqueue([...gone.map(r => ({ t, id: r.id, del: true, headers: [], row: [] })), ...res.recs.map(r => opUpsert(t, r))]);
+      render(); toast(`Replaced: ${n(next.length)} record${s(next.length)} from the file, ${n(gone.length)} deleted. Sending to Google Sheets…`);
+    }) }], 'wide');
 }
 /* Shows what the CSV would add, change and skip. Nothing is saved until Import is pressed here. */
 function reviewImport(plan) {
