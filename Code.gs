@@ -20,6 +20,11 @@ const ESTIMATE_FOLDER = 'TCF estimate copies';          // Drive folder for uplo
 /* What each role may do. Data entry: add and edit. Technical: add, edit and delete. Admin: all, plus users. */
 const ROLES = { admin: { del: true, users: true }, technical: { del: true }, dataentry: {} };
 
+/* A login can be tied to one of these divisions (Users & logins). It then gets, and can change, only that division's rows. */
+const DIVISIONS = ['Amrabad', 'Achampet', 'Nagarjunasagar'];
+const DIV_ALIAS = { nsagar: 'nagarjunasagar', nagarjunsagar: 'nagarjunasagar' };
+const SHARED = ['activities'];   // master lists without a division: every login reads them, a division login cannot change them
+
 const SHEETS = {
   apo:          { id: '15QT66wIIJFqDNzHnRN4LzcXQdGV33sUphaGLBxuym3c', tab: 'APO' },
   expenditure:  { id: '1UNxY_Z8896wg-vpiekG54xjDqgpAyZ-jQcdMUoPh4ck', tab: 'Expenditure' },
@@ -33,6 +38,10 @@ const SHEETS = {
 function out_(o) {
   return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
 }
+/** Header or division name in one spelling, so "N.Sagar" and "Nagarjunasagar" are the same division */
+function normHead_(s) { return String(s).trim().toLowerCase().replace(/[_\s]+/g, ' '); }
+function normDiv_(s) { const k = String(s === undefined || s === null ? '' : s).toLowerCase().replace(/[^a-z]/g, ''); return DIV_ALIAS[k] || k; }
+function sameDiv_(a, b) { return normDiv_(a) !== '' && normDiv_(a) === normDiv_(b); }
 function denied_(msg) { return out_({ ok: false, auth: true, error: msg }); }
 
 /* ---------- users (kept in Script Properties, not in any sheet) ---------- */
@@ -51,12 +60,12 @@ function hash_(salt, pass) {
 function b64_(s) { return Utilities.base64EncodeWebSafe(s, Utilities.Charset.UTF_8); }
 function sign_(payload) { return Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(payload, secret_())); }
 
-function makeSession_(user, role) {
+function makeSession_(user, role, division) {
   const exp = Date.now() + SESSION_DAYS * 86400000;
-  const payload = user + '|' + role + '|' + exp;
+  const payload = user + '|' + role + '|' + exp + '|' + (division || '');
   return { session: b64_(payload) + '.' + sign_(payload), exp: exp };
 }
-/** Returns { user, role } for a valid session, or null. A removed user or changed role ends old sessions. */
+/** Returns { user, role, division } for a valid session, or null. A removed user, or a changed role or division, ends old sessions. */
 function checkSession_(token) {
   if (!token || String(token).indexOf('.') < 0) return null;
   const parts = String(token).split('.');
@@ -65,10 +74,10 @@ function checkSession_(token) {
   if (sign_(payload) !== parts[1]) return null;
   const p = payload.split('|');
   if (+p[2] < Date.now()) return null;
-  if (p[0] === ADMIN_USER) return p[1] === 'admin' ? { user: p[0], role: 'admin' } : null;
+  if (p[0] === ADMIN_USER) return p[1] === 'admin' ? { user: p[0], role: 'admin', division: '' } : null;
   const u = users_()[p[0]];
-  if (!u || u.role !== p[1]) return null;
-  return { user: p[0], role: p[1] };
+  if (!u || u.role !== p[1] || (u.division || '') !== (p[3] || '')) return null;
+  return { user: p[0], role: p[1], division: u.division || '' };
 }
 
 function login_(body) {
@@ -79,8 +88,8 @@ function login_(body) {
   }
   const u = users_()[user];
   if (u && hash_(u.salt, pass) === u.hash) {
-    const s = makeSession_(user, u.role);
-    return out_({ ok: true, user: user, name: u.name || user, role: u.role, session: s.session, exp: s.exp });
+    const s = makeSession_(user, u.role, u.division);
+    return out_({ ok: true, user: user, name: u.name || user, role: u.role, division: u.division || '', series: u.series || 0, session: s.session, exp: s.exp });
   }
   Utilities.sleep(1500);   // slow down password guessing
   if (user === ADMIN_USER && ADMIN_PASSWORD === 'CHANGE-THIS-PASSWORD') return out_({ ok: false, error: 'Set ADMIN_PASSWORD in the Apps Script and deploy a new version first.' });
@@ -90,23 +99,33 @@ function login_(body) {
 /* ---------- Pull: every sheet as rows of displayed values (first row = headers) ---------- */
 function doGet(e) {
   if ((e.parameter.token || '') !== TOKEN) return out_({ ok: false, error: 'Wrong token' });
-  if (!checkSession_(e.parameter.session)) return denied_('Please sign in again.');
+  const who = checkSession_(e.parameter.session);
+  if (!who) return denied_('Please sign in again.');
   const data = {};
   Object.keys(SHEETS).forEach(function (k) {
     const sh = SpreadsheetApp.openById(SHEETS[k].id).getSheetByName(SHEETS[k].tab);
     data[k] = sh.getDataRange().getDisplayValues()
       .filter(function (r) { return r.some(function (c) { return String(c).trim() !== ''; }); });
+    if (who.division && SHARED.indexOf(k) < 0) data[k] = ownRows_(data[k], who.division);
   });
   return out_({ ok: true, data: data });
 }
 
+/** The header row and the rows of one division. A sheet without a Division column gives no rows. */
+function ownRows_(rows, division) {
+  if (!rows.length) return rows;
+  const c = rows[0].map(normHead_).indexOf('division');
+  return rows.filter(function (r, i) { return i === 0 || (c >= 0 && sameDiv_(r[c], division)); });
+}
+
 /** Row-by-row changes sent automatically by the website on every save / delete. */
 function applyOps_(ops, who) {
-  const norm = function (s) { return String(s).trim().toLowerCase().replace(/[_\s]+/g, ' '); };
+  const norm = normHead_;
   ops.forEach(function (o) {
     const cfg = SHEETS[o.t];
     if (!cfg) return;
     if (o.del && !ROLES[who.role].del) throw new Error('Your login can add and edit records but not delete them.');
+    if (who.division && SHARED.indexOf(o.t) >= 0) throw new Error('Your login is for ' + who.division + ' division only and cannot change the ' + cfg.tab + ' list.');
     const sh = SpreadsheetApp.openById(cfg.id).getSheetByName(cfg.tab);
     const head = sh.getRange(1, 1, 1, Math.max(sh.getLastColumn(), 1)).getDisplayValues()[0].map(String);
     const idCol = head.map(norm).findIndex(function (h) { return h === 'id' || h === 'id no'; });
@@ -114,6 +133,12 @@ function applyOps_(ops, who) {
     const last = sh.getLastRow();
     const ids = last > 1 ? sh.getRange(2, idCol + 1, last - 1, 1).getDisplayValues().map(function (r) { return String(r[0]).trim(); }) : [];
     const at = ids.indexOf(String(o.id).trim());
+    if (who.division) {                        // both the saved row and the new details must be of the login's division
+      const dc = head.map(norm).indexOf('division'), nc = (o.headers || []).map(norm).indexOf('division');
+      if (dc < 0 || (at >= 0 && !sameDiv_(sh.getRange(at + 2, dc + 1).getDisplayValues()[0][0], who.division)) ||
+          (!o.del && (nc >= 0 || at < 0) && !sameDiv_(nc >= 0 ? o.row[nc] : '', who.division)))
+        throw new Error('Your login is for ' + who.division + ' division only. Record ' + o.id + ' in ' + cfg.tab + ' was not changed.');
+    }
     if (o.del) { if (at >= 0) sh.deleteRow(at + 2); return; }
     o.headers.forEach(function (h) {           // add any new column (e.g. APO ID) to the header row
       if (head.map(norm).indexOf(norm(h)) < 0) { head.push(h); sh.getRange(1, head.length).setValue(h); }
@@ -190,6 +215,7 @@ function doPost(e) {
       if (!/^[a-z0-9._-]{3,30}$/.test(user) || user === ADMIN_USER) return out_({ ok: false, error: 'Choose a different user name.' });
       if (body.role !== 'dataentry' && body.role !== 'technical') return out_({ ok: false, error: 'Unknown role.' });
       if (body.isNew && all[user]) return out_({ ok: false, error: 'That user name is already taken.' });
+      if (body.division && DIVISIONS.indexOf(body.division) < 0) return out_({ ok: false, error: 'Unknown division.' });
       const u = all[user] || { created: new Date().toISOString() };
       u.name = String(body.name || '').slice(0, 80); u.role = body.role;
       if (body.pass) {
@@ -197,10 +223,15 @@ function doPost(e) {
         u.salt = Utilities.getUuid(); u.hash = hash_(u.salt, String(body.pass));
       }
       if (!u.hash) return out_({ ok: false, error: 'A password is required.' });
+      if (body.division !== undefined) u.division = body.division || '';
+      if (u.division && !u.series) {          // own number series for new records (1 = 100001 onwards), as a division login cannot see which numbers the others used
+        u.series = 1 + Number(PROPS.getProperty('lastSeries') || 0);
+        PROPS.setProperty('lastSeries', String(u.series));
+      }
       all[user] = u; saveUsers_(all);
     }
     if (body.action === 'userDelete') { delete all[String(body.user || '')]; saveUsers_(all); }
-    return out_({ ok: true, admin: ADMIN_USER, users: Object.keys(all).sort().map(function (k) { return { user: k, name: all[k].name, role: all[k].role, created: all[k].created }; }) });
+    return out_({ ok: true, admin: ADMIN_USER, divisions: DIVISIONS, users: Object.keys(all).sort().map(function (k) { return { user: k, name: all[k].name, role: all[k].role, division: all[k].division || '', created: all[k].created }; }) });
   }
 
   const lock = LockService.getScriptLock();
