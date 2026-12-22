@@ -108,6 +108,9 @@ table.data td.act{white-space:nowrap;text-align:right}
 .badge.warn{background:#fdf0d5;color:var(--warn)}
 .badge.bad{background:#fbe2df;color:var(--bad)}
 .badge.info{background:#e3eef7;color:var(--info)}
+.tickbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;font-size:13px}
+.tickbar label{display:flex;align-items:center;gap:7px;cursor:pointer}
+input.tick{width:18px;height:18px;margin:0 4px 0 0;vertical-align:middle;accent-color:var(--forest);cursor:pointer}
 .pager{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:10px;color:var(--muted);font-size:12px}
 .pager .pg{display:flex;gap:6px;align-items:center}
 .empty{padding:30px;text-align:center;color:var(--muted)}
@@ -1229,7 +1232,7 @@ function tableHTML(key, rows, opts = {}) {
   const val = (c, r) => c.calc ? c.calc(r) : r[c.k];
   const cell = (c, r) => {
     /* next to the status, so that the button is seen without scrolling a wide table sideways */
-    if (c.k === 'verified' && ver) return `<td class="nowrap">${c.render(r)} ${isVerified(r) ? `<button class="btn small" data-unverify="${esc(r.id)}">Undo verify</button>` : `<button class="btn small primary" data-verify="${esc(r.id)}">Verify</button>`}</td>`;
+    if (c.k === 'verified' && ver) return `<td class="nowrap">${isVerified(r) ? '' : `<input type="checkbox" class="tick" data-tick="${esc(r.id)}" aria-label="Tick record ${esc(r.id)}"${s.sel?.has(+r.id) ? ' checked' : ''}> `}${c.render(r)} ${isVerified(r) ? `<button class="btn small" data-unverify="${esc(r.id)}">Undo verify</button>` : `<button class="btn small primary" data-verify="${esc(r.id)}">Verify</button>`}</td>`;
     if (c.render) return `<td class="${c.cls || ''}">${c.render(r)}</td>`;
     const v = val(c, r);
     if (c.money) return `<td class="num${c.signed && v < 0 ? ' neg' : ''}">${v === null || v === '' || v === undefined ? '' : inr(v)}</td>`;
@@ -1239,13 +1242,30 @@ function tableHTML(key, rows, opts = {}) {
   };
   const sums = cols.map(c => c.sum ? rows.reduce((a, r) => a + num(val(c, r)), 0) : null);
   const firstSum = sums.findIndex(x => x !== null);
-  return `<div class="table-wrap" style="max-height:${opts.maxH || '68vh'}"><table class="data">
+  return `${ver && nPend ? `<div class="tickbar"><label><input type="checkbox" class="tick" data-tickall> Tick all ${nPend} pending on this page</label><button class="btn small primary" data-verifyticked></button><button class="btn small" data-untick>Clear ticks</button></div>` : ''}<div class="table-wrap" style="max-height:${opts.maxH || '68vh'}"><table class="data">
     <thead><tr>${cols.map(c => `<th class="${c.money || c.numc ? 'num' : ''}" data-sort="${c.k}" aria-sort="${s.sort?.k === c.k ? (s.sort.dir > 0 ? 'ascending' : 'descending') : 'none'}">${esc(c.h)}<span class="arr">${s.sort?.k === c.k ? (s.sort.dir > 0 ? '▲' : '▼') : '↕'}</span></th>`).join('')}<th class="nosort act"><span class="sr-only">Actions</span></th></tr></thead>
     <tbody>${pageRows.length ? pageRows.map(r => `<tr>${cols.map(c => cell(c, r)).join('')}<td class="act">${isLocked(key, r) ? `<button class="btn small" data-view="${esc(r.id)}">View</button> ` : canChange(key) ? `<button class="btn small" data-edit="${esc(r.id)}">Edit</button> ` : ''}${key === 'revenueItems' && can('del') ? `<button class="btn small" data-merge="${esc(r.id)}" title="Move all receipts of this item to another item and remove this one">Merge into…</button> ` : ''}${can('del') && canChange(key) ? `<button class="btn small danger" data-del="${esc(r.id)}" aria-label="Delete record ${esc(r.id)}">✕</button>` : ''}</td></tr>`).join('') : `<tr><td colspan="${cols.length + 1}" class="empty">No records match these filters.</td></tr>`}</tbody>
     ${firstSum >= 0 && total ? `<tfoot><tr>${cols.map((c, i) => i === 0 ? `<td colspan="1">Total (${nf0.format(total)} rec.)</td>` : sums[i] !== null ? `<td class="num${c.signed && sums[i] < 0 ? ' neg' : ''}">${inr(sums[i])}</td>` : '<td></td>').join('')}<td></td></tr></tfoot>` : ''}
   </table></div>
-  ${opts.all ? '' : `<div class="pager"><span>Showing ${total ? (s.page - 1) * CFG.pageSize + 1 : 0}–${Math.min(total, s.page * CFG.pageSize)} of ${nf0.format(total)} records</span>${ver && nPend > 1 ? `<button class="btn small" data-verifypage>Verify the ${nPend} pending records on this page</button>` : ''}
+  ${opts.all ? '' : `<div class="pager"><span>Showing ${total ? (s.page - 1) * CFG.pageSize + 1 : 0}–${Math.min(total, s.page * CFG.pageSize)} of ${nf0.format(total)} records</span>
     <span class="pg"><button class="btn small" data-pg="-1" ${s.page <= 1 ? 'disabled' : ''}>‹ Prev</button> Page ${s.page} of ${pages} <button class="btn small" data-pg="1" ${s.page >= pages ? 'disabled' : ''}>Next ›</button></span></div>`}`;
+}
+/* Ticked records stay ticked on the other pages of the list, but only those that the filters still show are verified */
+const tickedRecs = (key, t) => { const sel = state(key).sel; return sel?.size ? filtered(key, t).filter(r => sel.has(+r.id) && !isVerified(r)) : []; };
+function bindTicks(root, key, t) {
+  const all = $('[data-tickall]', root), btn = $('[data-verifyticked]', root), clear = $('[data-untick]', root); if (!all) return;
+  const s = state(key), sel = s.sel || (s.sel = new Set()), boxes = $$('[data-tick]', root);
+  const upd = () => {
+    const n = tickedRecs(key, t).length, on = boxes.filter(b => b.checked).length;
+    all.checked = on === boxes.length; all.indeterminate = on > 0 && on < boxes.length;
+    btn.textContent = n ? `Verify ${nf0.format(n)} ticked record${n > 1 ? 's' : ''}` : 'Verify ticked records'; btn.disabled = !n; clear.hidden = !n;
+  };
+  const set = (b, on) => { b.checked = on; sel[on ? 'add' : 'delete'](+b.dataset.tick); };
+  boxes.forEach(b => b.onchange = () => { set(b, b.checked); upd(); });
+  all.onchange = () => { const on = all.checked; boxes.forEach(b => set(b, on)); upd(); };
+  clear.onclick = () => { sel.clear(); boxes.forEach(b => { b.checked = false; }); upd(); };
+  btn.onclick = () => verifyRecords(t, tickedRecs(key, t));
+  upd();
 }
 function bindTable(root, key, t, rerender) {
   const s = state(key);
@@ -1256,7 +1276,7 @@ function bindTable(root, key, t, rerender) {
   $$('[data-view]', root).forEach(b => b.onclick = () => viewRecord(t, findRec(b.dataset.view)));
   $$('[data-verify]', root).forEach(b => b.onclick = () => verifyRecords(t, [findRec(b.dataset.verify)]));
   $$('[data-unverify]', root).forEach(b => b.onclick = () => undoVerify(t, findRec(b.dataset.unverify)));
-  const vp = $('[data-verifypage]', root); if (vp) vp.onclick = () => verifyRecords(t, filtered(key, t).slice((s.page - 1) * CFG.pageSize, s.page * CFG.pageSize).filter(r => !isVerified(r)));
+  bindTicks(root, key, t);
   $$('[data-merge]', root).forEach(b => b.onclick = () => mergeRevItem(DB.revenueItems.find(r => String(r.id) === b.dataset.merge)));
   $$('[data-del]', root).forEach(b => b.onclick = () => {
     if (!can('del')) return toast('Your login can add and edit records but not delete them.', true);
@@ -1296,13 +1316,17 @@ function sameAsSheet(t, r, x) {
 }
 /* The Apps Script first sends the saved rows. They are verified only if they are what the user sees here,
    and only if nobody changes them in between (sig is a fingerprint of those rows). */
+function recTable(t, recs) {
+  const cs = MODS[t].cols.filter(c => !c.k.startsWith('_') && !['verified', 'year', 'month', 'apoStatus', 'apoId', 'unit', 'cost', 'phy'].includes(c.k));
+  return `<div class="table-wrap" style="max-height:46vh"><table class="data"><thead><tr>${cs.map(c => `<th class="nosort${c.money || c.numc ? ' num' : ''}">${esc(c.h)}</th>`).join('')}</tr></thead><tbody>${recs.map(r => `<tr>${cs.map(c => `<td class="${c.money || c.numc ? 'num' : c.date ? 'nowrap' : c.cls || ''}">${c.render ? c.render(r) : c.money ? inr(r[c.k]) : c.date ? fmtDate(r[c.k]) : esc(r[c.k] ?? '')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+}
 function verifyRecords(t, recs) {
   recs = recs.filter(Boolean); if (!recs.length) return;
   const one = recs.length === 1, ids = recs.map(r => +r.id), mf = FIELDS[t].some(f => f.k === 'amount') ? 'amount' : 'fin';
   let busy = false;
-  const bg = modal(one ? 'Verify record' : `Verify ${recs.length} records`, `${one ? recInfo(t, recs[0]) : `<p>You are verifying the <b>${recs.length} pending ${esc(MODS[t].nav)} records</b> shown on this page, total <b>${inr(sumBy(recs, mf))}</b>.</p>`}
+  const bg = modal(one ? 'Verify record' : `Verify ${recs.length} records`, `${one ? recInfo(t, recs[0]) : `<p>You are verifying these <b>${nf0.format(recs.length)} ${esc(MODS[t].nav)} records</b>, total <b>${inr(sumBy(recs, mf))}</b>.</p>${recTable(t, recs)}`}
     <p>After this, Data entry logins cannot change ${one ? 'this record' : 'these records'}. You can undo it later.</p><span class="err" data-verr role="alert"></span>`,
-    [{ label: 'Cancel' }, { label: one ? 'Verify' : `Verify ${recs.length} records`, cls: 'primary', onClick: () => { go(); return false; } }], one ? '' : 'sm');
+    [{ label: 'Cancel' }, { label: one ? 'Verify' : `Verify ${recs.length} records`, cls: 'primary', onClick: () => { go(); return false; } }], one ? '' : 'wide');
   const btn = $('footer .primary', bg), err = $('[data-verr]', bg);
   async function go() {
     if (busy) return; busy = true; const label = btn.textContent; btn.disabled = true; btn.textContent = 'Verifying…'; err.textContent = '';
@@ -1318,7 +1342,7 @@ function verifyRecords(t, recs) {
         modal('Not verified', `<p>${one ? 'This record was' : 'Some of these records were'} changed on another computer after your list was loaded, so nothing was verified.</p><p>The list now shows the latest details. Please check again and press Verify.</p>`, null, 'sm');
         return;
       }
-      stampLocal(t, rowIds, done.stamp); bg.remove(); render(); toast(one ? 'Record verified.' : `${recs.length} records verified.`);
+      stampLocal(t, rowIds, done.stamp); recs.forEach(r => state(t).sel?.delete(+r.id)); bg.remove(); render(); toast(one ? 'Record verified.' : `${recs.length} records verified.`);
     } catch (e) {
       if (!bg.isConnected) { toast('Not verified: ' + e.message, true); return; }
       busy = false; btn.disabled = false; btn.textContent = label; err.textContent = 'Not verified. ' + e.message;
