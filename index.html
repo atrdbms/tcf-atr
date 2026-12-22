@@ -220,6 +220,7 @@ table.items td{padding:4px}
 table.items input,table.items textarea{width:100%;font:inherit;font-size:13px;padding:5px 6px;border:1px solid var(--line);border-radius:5px;background:#fff;box-sizing:border-box}
 table.items textarea{min-height:34px;resize:vertical}
 table.items .w-item{min-width:240px}table.items .w-num{width:96px}table.items .w-sm{width:80px}
+table.vscan select{width:100%;font:inherit;font-size:13px;padding:5px 6px;border:1px solid var(--line);border-radius:5px;background:#fff}table.vscan .w-est{min-width:320px}table.vscan [data-k=vno],table.vscan [data-k=fin]{min-width:112px}table.vscan input[type=checkbox]{width:auto}table.vscan .v-file{min-width:120px;max-width:190px;overflow-wrap:anywhere}table.vscan .help{font-size:11.5px;color:var(--muted);margin-top:4px}
 nav.side a[hidden]{display:none!important}
 .login-box{background:var(--card);border-radius:var(--radius);box-shadow:var(--shadow);padding:24px 26px;width:100%;max-width:360px;display:flex;flex-direction:column;gap:10px;border-top:4px solid var(--gold)}
 .login-box h2{margin:0}
@@ -790,7 +791,7 @@ const MODS = {
       if (ch === 'division' || ch === 'year') { const a = apoById(r.apoId); if (!a || a.division !== r.division || a.year !== r.year) r.apoId = null; const es = estById(r.estimateId); if (!es || es.division !== r.division || es.year !== r.year) r.estimateId = null; if (!rangesOf(r.division).includes(r.range)) r.range = ''; }
       if (ch === 'voucherDate' && r.voucherDate) { r.month = monthOf(r.voucherDate); }
       const es = estById(r.estimateId);
-      if (es) { r.component = es.component; r.activity = ''; r.work = es.name; if (ch === 'estimateId' || !r.range) r.range = es.range; r.district = CFG.divisions[r.division]?.district || r.district || ''; r.circle = CFG.circle; r.apoId = null; return; }
+      if (es) { r.component = es.component; r.activity = ''; r.work = es.name; if (ch === 'estimateId') { r.range = es.range; if (!r.soNo || r.soNo === r._so) r.soNo = r._so = es.soNo; if (!r.voucherNo || r.voucherNo === r._vn) r.voucherNo = r._vn = isSanctioned(es) ? voucherNoFor(es) : ''; } else if (!r.range) r.range = es.range; r.district = CFG.divisions[r.division]?.district || r.district || ''; r.circle = CFG.circle; r.apoId = null; return; }
       const a = apoById(r.apoId);
       if (a) { r.component = a.component; r.activity = a.activity; r.work = a.work; r.district = a.district; r.circle = a.circle || CFG.circle; }
       else { r.district = CFG.divisions[r.division]?.district || r.district || ''; }
@@ -1131,7 +1132,8 @@ function openForm(t, existing) {
   if (t === 'expenditure' && existing) { r._origApo = +existing.apoId; r._origEst = existing.estimateId; r._origFin = existing.fin; r._legacy = !existing.estimateId && existing.apoId != null && existing.apoId !== ''; }
   m.hook?.(r, 'init');
   let errs = {};
-  const body = () => `<form class="form" novalidate>${FIELDS[t].map(f => fieldHTML(t, f, r, errs)).join('')}</form>
+  const scan = t === 'expenditure' && !existing ? '<div class="notice info" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span><b>Have scanned vouchers?</b> Upload one scan or a whole folder, and the SO No, estimate, voucher no and amount are filled in for you to check.</span><button type="button" class="btn small primary" data-vscan>Upload scanned vouchers</button></div>' : '';
+  const body = () => `${scan}<form class="form" novalidate>${FIELDS[t].map(f => fieldHTML(t, f, r, errs)).join('')}</form>
     <datalist id="dl_components">${components().map(c => `<option value="${esc(c)}">`).join('')}</datalist>
     <datalist id="dl_schemes">${uniq([...CFG.schemes, ...DB.cheques.map(c => c.schemeReimb)]).map(c => `<option value="${esc(c)}">`).join('')}</datalist>`;
   const bg = modal((existing ? 'Edit ' : 'New ') + (m.master ? m.nav.replace(/s$/, '') : m.nav + ' entry') + (existing ? ` · ${existing.id}` : ''), body(), [
@@ -1140,6 +1142,7 @@ function openForm(t, existing) {
   ]);
   const rerender = (focusName) => { $('.body', bg).innerHTML = body(); bindForm(); if (focusName) $(`[name="${focusName}"]`, bg)?.focus(); };
   function bindForm() {
+    const vs = $('[data-vscan]', bg); if (vs) vs.onclick = () => { $('.x', bg).click(); openVoucherScan(); };
     $$('select,input,textarea', $('.body', bg)).forEach(el => {
       el.addEventListener('change', () => { readForm(bg, t, r); m.hook?.(r, el.name); if (el.tagName === 'SELECT' || el.type === 'date' || ['cost', 'phy', 'fin', 'apoId', 'estimateId', 'unitCost', 'qty'].includes(el.name)) rerender(el.name); });
       if (el.dataset.upload) { el.addEventListener('change', () => { const file = el.files[0]; if (!file) return; readForm(bg, t, r); uploadLetter(file, $('[data-upmsg]', bg)).then(url => { if (url) { r[el.dataset.upload] = url; rerender(); toast('Letter uploaded.'); } }); }); return; }
@@ -1163,7 +1166,7 @@ function openForm(t, existing) {
     if (wrn && !warnOk) { modal('Component exceeded', wrn, [{ label: 'Go back' }, { label: 'Save anyway', cls: 'danger', onClick: () => { warnOk = true; if (save() !== false) bg.remove(); } }], 'sm'); return false; }
     if (t === 'estimates') r.enteredBy = AUTH ? AUTH.name || AUTH.user : '';
     if (DB[t].some(x => +x.id === +r.id && x !== existing)) { toast('That ID is already used.', true); return false; }
-    delete r._origApo; delete r._origFin; delete r._origEst; delete r._legacy;
+    delete r._origApo; delete r._origFin; delete r._origEst; delete r._legacy; delete r._so; delete r._vn;
     const ops = [];
     if (existing) { const i = DB[t].indexOf(existing); (m.onRename?.(existing, r) || []).forEach(([tt, rr]) => ops.push(opUpsert(tt, rr))); DB[t][i] = r; } else DB[t].push(r);
     ops.unshift(opUpsert(t, r));
@@ -1264,6 +1267,234 @@ async function readEstimateCopy(file) {
     const data = await new Promise((ok, bad) => { const rd = new FileReader(); rd.onload = () => ok(String(rd.result).split(',')[1]); rd.onerror = () => bad(new Error('Could not read the file')); rd.readAsDataURL(file); });
     return await callSheets(c.url, { method: 'POST', body: JSON.stringify({ action: 'ocr', token: c.token || '', session: AUTH.session, name: file.name, mime: file.type || 'application/pdf', data }) });
   } catch (e) { toast('Could not read the estimate: ' + e.message, true); return null; }
+}
+
+/* ---------- Scanned vouchers: read each scan, find its SO No and estimate, and list all for the user to choose ---------- */
+/* SO Nos are written in many ways: "FDO.SO.57/ TCF /A4/ 2023-24", "RSO . No 01TCF/L/2023-24", "DSO No. 12 Dt. 05.06.2026", "DFO07" */
+const SO_RE = /(?<![A-Za-z])(F\.?\s?D\.?\s?O|D\.?\s?F\.?\s?O|R\.?\s?S\.?\s?O|D\.?\s?S\.?\s?O|C\.?\s?S\.?\s?O|S\.?\s?O|Sanction(?:ed)?\s+Order)(?![A-Za-z])((?:[\s.:,\-]*(?:S\.?\s?O|Sanction\s+Order)(?![A-Za-z]))?[\s.:,\-]*(?:N[o0]s?(?![A-Za-z]))?[\s.:,\-]*)([0-9OolI]{1,4})(?![0-9])\s*(\(\s*R\s*\))?/gi;
+function parseSoNos(text) {
+  const s = String(text || ''), out = [];
+  for (const m of s.matchAll(SO_RE)) {
+    let p = m[1].toUpperCase().replace(/[^A-Z]/g, ''); if (p.startsWith('SANCTION')) p = 'SO';
+    if (!/\d/.test(m[3]) || (m[1] === 'so' && !/no/i.test(m[2]))) continue;
+    const no = parseInt(m[3].replace(/[Oo]/g, '0').replace(/[lI]/g, '1'), 10); if (!no) continue;
+    const end = m.index + m[0].length;
+    if (/^[.\/-]\d{1,2}[.\/-]\d{2,4}/.test(s.slice(end, end + 12))) continue;   /* a date, not a number */
+    const y = /^[^\n]{0,45}?(?<!\d)(20\d\d)\s*[-–]\s*(?:20)?(\d\d)\b/.exec(s.slice(end));
+    const k = { p, no, r: !!m[4], year: y && +y[2] === (+y[1] + 1) % 100 ? `${y[1]}-${y[2]}` : '' };
+    if (!out.some(o => o.p === k.p && o.no === k.no && o.r === k.r)) out.push(k);
+  }
+  return out;
+}
+const soLabel = k => k.p + String(k.no).padStart(3, '0') + (k.r ? 'R' : '');
+/* FDO, DFO and DSO are all the division's sanction order; RSO is the range's and CSO the circle's */
+const soFam = p => ({ FDO: 'D', DFO: 'D', DSO: 'D', RSO: 'R', CSO: 'C' }[p] || '');
+const soOf = es => parseSoNos(es.soNo)[0] || (n => n ? { p: 'SO', no: +n[0], r: false, year: '' } : null)(/\d{1,4}/.exec(es.soNo || ''));
+const soSame = (a, b) => a.no === b.no && a.r === b.r && (!soFam(a.p) || !soFam(b.p) || soFam(a.p) === soFam(b.p));
+/* Voucher numbers run separately for each estimate: SO No DFO07 gives DFO007-001, DFO007-002 … */
+function voucherNoFor(es, taken = []) {
+  const k = soOf(es), pre = (k ? soLabel(k) : String(es.soNo).replace(/[^0-9A-Za-z]/g, '').slice(0, 12)) + '-';
+  const nos = DB.expenditure.filter(x => +x.estimateId === +es.id).map(x => x.voucherNo).concat(taken).map(v => String(v ?? '').trim());
+  const last = Math.max(0, ...nos.filter(v => v.startsWith(pre) && /^\d+$/.test(v.slice(pre.length))).map(v => +v.slice(pre.length)));
+  return pre + String(last + 1).padStart(3, '0');
+}
+const NAME_STOP = new Set('the and for with during year estimate estimated from under work works range division section beat compt comp amrabad tiger reserve tcf rupees only amount'.split(' '));
+const nameWords = s => uniq(String(s || '').toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 2 && !NAME_STOP.has(w) && !/^20\d\d$/.test(w)));
+function nearWord(a, b) {
+  if (a === b) return true;
+  const max = Math.min(a.length, b.length) >= 8 ? 2 : Math.min(a.length, b.length) >= 5 ? 1 : 0;
+  if (!max || Math.abs(a.length - b.length) > max) return false;
+  let prev = [...Array(b.length + 1).keys()];
+  for (let i = 1; i <= a.length; i++) { const cur = [i]; for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); prev = cur; }
+  return prev[b.length] <= max;
+}
+/* Share of the estimate name's words that are found on the voucher (0 to 1) */
+function nameMatch(name, words) { const w = nameWords(name); return w.length ? w.filter(x => words.some(y => nearWord(x, y))).length / w.length : 0; }
+/* The estimate a voucher belongs to: the SO No comes first, supported by a name match of 50% or more.
+   sure = both agree and no other estimate fits as well */
+function findEstimate(text, fileName, ests) {
+  const inText = parseSoNos(text), sos = inText.length ? inText : parseSoNos(String(fileName || '').replace(/_/g, ' ')), words = nameWords(text), lw = low(text);
+  const list = ests.map(es => {
+    const k = soOf(es), hit = k && sos.find(s => soSame(s, k)), nm = nameMatch(es.name, words);
+    const yr = hit && hit.year ? (hit.year === es.year ? .3 : -1) : 0;
+    return { es, so: !!hit, nm, score: (hit ? 2 : 0) + nm + yr + (es.range && lw.includes(low(es.range)) ? .15 : 0) };
+  }).filter(x => x.so || x.nm >= .5).sort((a, b) => b.score - a.score);
+  const [best, next] = list, close = !!next && best.score - next.score < .1;
+  /* without the SO No, two estimates with nearly the same name cannot be told apart */
+  return { sos, es: best && !(close && !best.so) ? best.es : null, so: !!best?.so, nm: best?.nm || 0, close, sure: !!best && best.so && best.nm >= .5 && !close };
+}
+/* The voucher amount: the figure after "passed for" / "net payable", else the total, else the largest "Rs." figure */
+function voucherAmount(text) {
+  const s = String(text || '').replace(/\d{1,2}\s?[.\/-]\s?\d{1,2}\s?[.\/-]\s?\d{2,4}/g, ' ').replace(/\b20\d\d\s*[-–]\s*\d{2,4}\b/g, ' ').replace(/\bNo\.?\s*:?\s*\d+/gi, ' ');
+  const figs = str => (str.match(/\d[\d,]*(?:\.\d{1,2})?/g) || []).filter(x => x.replace(/\D/g, '').length <= 9 && !(/^\d{8,}$/.test(x))).map(num).filter(n => n >= 10);
+  const after = (re, first) => { const a = []; for (const m of s.matchAll(re)) a.push(...figs(s.slice(m.index + m[0].length, m.index + m[0].length + 45)).slice(0, first ? 1 : undefined)); return a.length ? Math.max(...a) : null; };
+  const rs = [...s.matchAll(/(?:\bRs\.?|₹|\bINR)\s*:?\s*(\d[\d,]*(?:\.\d{1,2})?)|(\d[\d,]*(?:\.\d{1,2})?)\s*\/-/gi)].flatMap(m => figs(m[1] || m[2]));
+  return after(/passed\s+for(?:\s+payment)?|net\s+(?:amount|payable|total)|pay(?:able)?\s+(?:rs|₹)|sum\s+of/gi, true) ?? after(/grand\s+total|\btotal\b/gi) ?? (rs.length ? Math.max(...rs) : null);
+}
+const SCAN_EXT = /\.(pdf|jpe?g|png|webp|gif|bmp|tiff?)$/i;
+/* Large photos are made smaller before sending, so reading is quicker */
+async function scanData(file) {
+  let blob = file;
+  if (/^image\/(jpeg|png|webp|bmp)$/.test(file.type) && file.size > 1.5 * 1048576) try {
+    const im = await createImageBitmap(file, { imageOrientation: 'from-image' }), k = Math.min(1, 2400 / Math.max(im.width, im.height));
+    const c = document.createElement('canvas'); c.width = Math.round(im.width * k); c.height = Math.round(im.height * k);
+    c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); im.close();
+    blob = await new Promise(ok => c.toBlob(ok, 'image/jpeg', .85)) || file;
+  } catch (e) { blob = file; }
+  if (blob.size > 15 * 1048576) throw new Error('The file is larger than 15 MB. Please scan it at a lower resolution.');
+  const data = await new Promise((ok, bad) => { const rd = new FileReader(); rd.onload = () => ok(String(rd.result).split(',')[1]); rd.onerror = () => bad(new Error('Could not read the file')); rd.readAsDataURL(blob); });
+  const ext = (SCAN_EXT.exec(file.name) || [])[1]?.toLowerCase();
+  return { data, mime: blob.type || (ext === 'pdf' ? 'application/pdf' : 'image/' + (ext || 'jpeg').replace('jpg', 'jpeg').replace(/^tif$/, 'tiff')) };
+}
+async function readVoucher(file) {
+  const c = syncCfg(); if (!c.url || !AUTH) throw new Error('Reading scans needs the Google Sheets connection and a signed-in user.');
+  const d = await scanData(file);
+  try { return (await callSheets(c.url, { method: 'POST', body: JSON.stringify({ action: 'ocrVoucher', token: c.token || '', session: AUTH.session, name: file.name, ...d }) })).text || ''; }
+  catch (e) { if (e.message === 'Not allowed.') { const x = new Error('The Google Apps Script is an old version. The Admin needs to update it with the new Code.gs before vouchers can be read.'); x.stop = true; throw x; } throw e; }
+}
+function openVoucherScan() {
+  const ests = () => estGroups().filter(isSanctioned).sort((a, b) => b.year.localeCompare(a.year) || a.division.localeCompare(b.division) || a.id - b.id);
+  if (!ests().length) { modal('Upload scanned vouchers', `<div class="notice">No sanctioned estimates are entered yet. Each voucher is matched to an estimate by its SO No, so first add the estimates with their SO No on the <b>Estimates</b> page.</div>`, [{ label: 'Close' }, { label: 'Open Estimates', cls: 'primary', onClick: () => { location.hash = '#/estimates'; } }], 'sm'); return; }
+  const rows = []; let seq = 0, running = 0, saving = false, stopped = '';
+  const bg = modal('Upload scanned vouchers', `<div class="notice info"><b>Choose the scanned vouchers (PDF or photo), or a whole folder.</b> The SO No, estimate and amount are read from each scan and listed below. Nothing is saved until you press Save. One file should hold one voucher; for a file with more, press ＋ on its row.</div>
+    <div class="actions" style="margin-bottom:12px;align-items:center"><label class="btn primary">Choose scans<input type="file" accept=".pdf,image/*" multiple data-files hidden></label><label class="btn">Choose a folder<input type="file" webkitdirectory multiple data-folder hidden></label>
+      <label class="help" style="display:flex;align-items:center;gap:6px">Date for all <input type="date" data-alldate value="${todayISO()}" style="padding:6px 8px;border:1px solid var(--line);border-radius:6px"></label><span class="help" data-prog role="status"></span></div>
+    <div class="table-wrap" data-list hidden style="max-height:60vh"><table class="data items vscan"><thead><tr><th class="nosort"><input type="checkbox" data-all aria-label="Tick all"></th><th class="nosort">Scan</th><th class="nosort w-est">Estimate (SO No)</th><th class="nosort">Voucher No</th><th class="nosort">Voucher date</th><th class="nosort num">Amount (₹)</th><th class="nosort"></th></tr></thead><tbody></tbody>
+    <tfoot><tr><td></td><td colspan="4" data-count></td><td class="num" data-total></td><td></td></tr></tfoot></table></div>`,
+    [{ label: 'Cancel' }, { label: 'Save', cls: 'primary', onClick: () => { save(); return false; } }], 'wide');
+  const btn = $('footer .primary', bg), tb = $('tbody', bg);
+  /* a click outside or the Esc key must not throw away a list that is being checked */
+  bg.addEventListener('mousedown', e => { if (e.target === bg && rows.length) e.stopImmediatePropagation(); }, true);
+  const onEsc = e => { if (!bg.isConnected) { window.removeEventListener('keydown', onEsc, true); rows.forEach(x => URL.revokeObjectURL(x.url)); return; } if (e.key === 'Escape' && rows.length) e.stopPropagation(); };
+  window.addEventListener('keydown', onEsc, true);
+
+  const scanNote = x => 'Scan: ' + x.file.name;
+  const already = x => DB.expenditure.find(e => +e.estimateId === +x.est && num(e.fin) === num(x.fin) && String(e.remarks || '').split(' | ').includes(scanNote(x)));
+  /* Voucher numbers for the ticked rows, then what stops each row from being saved */
+  function check() {
+    const used = {}, spent = {};
+    rows.forEach(x => { if (x.pick && x.est && x.vEdit) (used[x.est] ||= []).push(x.vno); });
+    rows.forEach(x => {
+      x.bad = []; const es = x.est ? estById(x.est) : null;
+      if (!es) { x.bad.push('Choose the estimate'); if (!x.vEdit) x.vno = ''; return; }
+      if (!x.vEdit) { x.vno = x.pick ? voucherNoFor(es, used[x.est]) : ''; if (x.pick) (used[x.est] ||= []).push(x.vno); }
+      if (!(num(x.fin) > 0)) x.bad.push('Enter the amount');
+      if (!x.date) x.bad.push('Enter the date');
+      if (x.vEdit && x.vno && (DB.expenditure.some(e => +e.estimateId === +x.est && low(e.voucherNo) === low(x.vno)) || used[x.est]?.filter(v => low(v) === low(x.vno)).length > 1)) x.bad.push(`Voucher No ${x.vno} is already used for this SO No`);
+      const before = estSpent(es.id) + (spent[x.est] || 0), over = before + num(x.fin) - num(es.fin);
+      if (over > 0.004) x.bad.push(`Above the estimate by ${inr(over)} (balance ${inr(Math.max(0, num(es.fin) - before))})`);
+      else if (x.pick) spent[x.est] = (spent[x.est] || 0) + num(x.fin);
+    });
+  }
+  function status(x) {
+    if (x.st === 'wait') return '<span class="badge">Waiting</span>';
+    if (x.st === 'read') return '<span class="badge info">Reading…</span>';
+    const F = x.found, es = x.est ? estById(x.est) : null, out = [];
+    if (x.st === 'err') out.push(`<span class="badge bad">Not read</span> ${esc(x.err)} <button type="button" class="btn small" data-retry>Try again</button>`);
+    else if (x.byHand) out.push('<span class="badge info">Chosen by you</span>');
+    else if (F.sure) out.push(`<span class="badge ok">Matched</span> SO No and ${Math.round(F.nm * 100)}% of the name`);
+    else if (F.es) out.push(`<span class="badge warn">Please check</span> ${F.close ? 'more than one estimate fits' : F.so ? `SO No matches, but only ${Math.round(F.nm * 100)}% of the name` : `SO No not matched, ${Math.round(F.nm * 100)}% of the name matches`}`);
+    else out.push(`<span class="badge bad">No estimate found</span> ${F.close ? 'more than one estimate has this name' : F.sos.length ? 'no estimate has this SO No' : 'no SO No could be read'}`);
+    if (F?.sos.length) out.push('Read on the scan: ' + esc(F.sos.map(soLabel).join(', ')));
+    if (es) out.push(`${esc(es.division)} · ${esc(es.range)} range`);
+    if (es && x.date && fyOf(x.date) !== es.year) out.push(`<span class="neg">The date is outside the estimate's year ${esc(es.year)}</span>`);
+    const dup = already(x); if (dup) out.push(`<span class="neg">Looks already entered: ID ${esc(dup.id)}, ${esc(dup.voucherNo || 'no voucher no')}</span>`);
+    if (x.bad.length && (x.pick || x.st === 'ok')) out.push(`<span class="neg">${esc(x.bad.join('. '))}</span>`);
+    return out.join('<br>');
+  }
+  const optsH = v => { const L = ests(); return `<option value="">Choose the estimate…</option>` + uniq(L.map(e => `${e.year} · ${e.division}`)).map(g => `<optgroup label="${esc(g)}">${L.filter(e => `${e.year} · ${e.division}` === g).map(e => opt(e.id, v, `${e.soNo} · ${e.name.length > 70 ? e.name.slice(0, 70) + '…' : e.name} (bal. ${inrShort(num(e.fin) - estSpent(e.id))})`)).join('')}</optgroup>`).join(''); };
+  function drawRow(x) {
+    const busy = x.st === 'wait' || x.st === 'read', dis = busy ? ' disabled' : '';
+    const tr = document.createElement('tr'); tr.dataset.id = x.id;
+    tr.innerHTML = `<td><input type="checkbox" data-k="pick" aria-label="Save this voucher"${dis}></td><td class="v-file"><a href="${esc(x.url)}" target="_blank" rel="noopener" title="Open the scan">${esc(x.file.name)}</a></td>
+      <td><select data-k="est" aria-label="Estimate"${dis}>${busy ? '' : optsH(x.est)}</select><div class="help" data-st></div></td><td><input data-k="vno" aria-label="Voucher No" value="${esc(x.vno)}"${dis}></td><td><input type="date" data-k="date" aria-label="Voucher date" value="${esc(x.date)}"${dis}></td>
+      <td><input type="number" step="any" min="0" inputmode="decimal" data-k="fin" aria-label="Amount" value="${esc(x.fin ?? '')}"${dis}></td><td style="white-space:nowrap"><button type="button" class="btn small" data-copy title="Add another voucher from this scan" aria-label="Add another voucher from this scan"${dis}>＋</button> <button type="button" class="btn small" data-rm title="Remove from the list" aria-label="Remove from the list">✕</button></td>`;
+    const old = $(`tr[data-id="${x.id}"]`, tb); if (old) old.replaceWith(tr); else tb.appendChild(tr);
+  }
+  function refresh() {
+    check();
+    rows.forEach(x => {
+      const tr = $(`tr[data-id="${x.id}"]`, tb); if (!tr) return;
+      $('[data-st]', tr).innerHTML = status(x); $('[data-k=pick]', tr).checked = x.pick;
+      const v = $('[data-k=vno]', tr); if (v !== document.activeElement || !x.vEdit) v.value = x.vno;
+    });
+    const pick = rows.filter(x => x.pick), bad = pick.filter(x => x.bad.length).length, left = rows.filter(x => x.st === 'wait' || x.st === 'read').length;
+    $('[data-list]', bg).hidden = !rows.length;
+    $('[data-count]', bg).textContent = `${pick.length} of ${rows.length} ticked` + (bad ? `, ${bad} need${bad > 1 ? '' : 's'} attention` : '');
+    $('[data-total]', bg).textContent = inr(sumBy(pick, 'fin'));
+    const ready = rows.filter(x => !(x.st === 'wait' || x.st === 'read')); const all = $('[data-all]', bg);
+    all.checked = !!ready.length && ready.every(x => x.pick); all.indeterminate = !all.checked && pick.length > 0;
+    $('[data-prog]', bg).textContent = saving ? 'Checking the latest Google Sheet data…' : left ? `Reading ${rows.length - left + 1} of ${rows.length}…` : '';
+    btn.disabled = saving || !pick.length || !!bad;
+    btn.textContent = pick.length ? `Save ${pick.length} voucher${pick.length > 1 ? 's' : ''}` : 'Save';
+  }
+  async function work() {
+    if (running >= 3) return; running++;
+    for (let x; bg.isConnected && !stopped && (x = rows.find(r => r.st === 'wait'));) {
+      x.st = 'read'; refresh();
+      try {
+        x.text = await readVoucher(x.file);
+        x.found = findEstimate(x.text, x.path, ests()); x.est = x.found.es?.id ?? null; x.fin = voucherAmount(x.text); x.st = 'ok';
+        x.pick = x.found.sure && num(x.fin) > 0 && !already(x);
+        if (x.pick) { check(); x.pick = !x.bad.length; }
+      } catch (e) { x.st = 'err'; x.err = e.message; if (e.stop) { stopped = e.message; rows.filter(r => r.st === 'wait').forEach(r => { r.st = 'err'; r.err = e.message; drawRow(r); }); } }
+      if (!bg.isConnected) break;
+      if (rows.includes(x)) drawRow(x); refresh();
+    }
+    running--;
+  }
+  const start = () => { stopped = ''; for (let i = 0; i < 3; i++) work(); };
+  const mk = (file, o) => ({ id: ++seq, file, path: (file.webkitRelativePath || file.name), url: URL.createObjectURL(file), st: 'wait', est: null, vno: '', vEdit: false, date: $('[data-alldate]', bg).value || todayISO(), fin: null, pick: false, bad: [], ...o });
+  function addFiles(list) {
+    const files = [...list], scans = files.filter(f => SCAN_EXT.test(f.name) || /^image\/|pdf$/.test(f.type)).sort((a, b) => (a.webkitRelativePath || a.name).localeCompare(b.webkitRelativePath || b.name, undefined, { numeric: true }));
+    const fresh = scans.filter((f, i) => ![...rows.map(x => x.file), ...scans.slice(0, i)].some(o => o.name === f.name && o.size === f.size && o.lastModified === f.lastModified));
+    if (!scans.length) { toast('No PDF or photo files found there.', true); return; }
+    if (fresh.length < files.length) toast(`${files.length - fresh.length} file(s) skipped: not a scan, or already in the list.`);
+    fresh.forEach(f => { const x = mk(f); rows.push(x); drawRow(x); }); refresh(); start();
+  }
+  $$('[data-files],[data-folder]', bg).forEach(i => i.onchange = () => { addFiles(i.files); i.value = ''; });
+  $('[data-alldate]', bg).onchange = e => { if (!e.target.value) return; rows.forEach(x => { x.date = e.target.value; const d = $(`tr[data-id="${x.id}"] [data-k=date]`, tb); if (d) d.value = x.date; }); refresh(); };
+  $('[data-all]', bg).onchange = e => { rows.forEach(x => { if (x.st === 'ok' || x.st === 'err') x.pick = e.target.checked; }); refresh(); };
+  const rowOf = el => rows.find(x => x.id === +el.closest('tr[data-id]')?.dataset.id);
+  tb.addEventListener('input', e => {
+    const x = rowOf(e.target), k = e.target.dataset.k, v = e.target.value; if (!x || !k) return;
+    if (k === 'pick') x.pick = e.target.checked;
+    else if (k === 'est') { x.est = v ? +v : null; x.byHand = !!v; x.vEdit = false; }
+    else if (k === 'vno') { x.vno = v.trim(); x.vEdit = !!x.vno; }
+    else if (k === 'fin') x.fin = v === '' ? null : num(v);
+    else x.date = v;
+    refresh();
+  });
+  tb.addEventListener('click', e => {
+    const b = e.target.closest('button'), x = b && rowOf(b); if (!x || saving) return;
+    if ('rm' in b.dataset) { rows.splice(rows.indexOf(x), 1); b.closest('tr').remove(); if (!rows.some(r => r.url === x.url)) URL.revokeObjectURL(x.url); refresh(); }
+    else if ('retry' in b.dataset) { x.st = 'wait'; drawRow(x); refresh(); start(); }
+    else if ('copy' in b.dataset) { const y = { ...x, id: ++seq, fin: null, vno: '', vEdit: false, pick: false, bad: [] }; rows.splice(rows.indexOf(x) + 1, 0, y); drawRow(y); b.closest('tr').after($(`tr[data-id="${y.id}"]`, tb)); refresh(); }
+  });
+  /* The latest sheet data is loaded first, so record IDs and voucher numbers used on another computer are not repeated */
+  async function save() {
+    if (saving) return; saving = true; refresh();
+    const why = await freshPull(() => !bg.isConnected); saving = false;
+    if (!bg.isConnected) return;
+    if (why) { refresh(); toast('Nothing was saved. The latest Google Sheet data could not be loaded: ' + why, true); return; }
+    refresh();
+    const pick = rows.filter(x => x.pick); if (!pick.length) return;
+    if (pick.some(x => x.bad.length)) { toast('The records changed on another computer. Please check the rows marked in red.', true); return; }
+    let id = nextId('expenditure', START_ID.expenditure);
+    const recs = pick.map(x => {
+      const es = estById(x.est);
+      const r = Object.fromEntries(FIELDS.expenditure.map(f => [f.k, ['num', 'apo'].includes(f.t) ? null : '']));
+      Object.assign(r, { id: id++, year: es.year, division: es.division, range: es.range, estimateId: +es.id, month: monthOf(x.date), soNo: es.soNo, voucherNo: x.vno, voucherDate: x.date, fin: num(x.fin), remarks: scanNote(x) });
+      MODS.expenditure.hook(r, 'save'); return r;
+    });
+    DB.expenditure.push(...recs); rows.splice(0, rows.length, ...rows.filter(x => !x.pick));
+    saveDB(); enqueue(recs.map(r => opUpsert('expenditure', r)));
+    toast(`${recs.length} voucher${recs.length > 1 ? 's' : ''} saved (${inr(sumBy(recs, 'fin'))}).`);
+    pick.forEach(x => $(`tr[data-id="${x.id}"]`, tb)?.remove());
+    if (rows.length) { rows.forEach(x => { if (x.st === 'ok' || x.st === 'err') drawRow(x); }); refresh(); } else bg.remove();
+    render();
+  }
+  refresh();
 }
 
 /* Best-effort reading of OCR text of a TCF estimate. Every value is shown in the form for checking. */
@@ -1448,8 +1679,8 @@ function pageModule(key) {
     if (keepFocus) { const q = $('[data-q]', main); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
   };
   const head = () => `<div class="page-head"><div><h2>${esc(m.title)}</h2><p>${esc(m.intro || '')}</p></div>
-    <div class="actions"><button class="btn primary" data-new>＋ New ${esc(m.master ? m.nav.replace(/s$/, '') : 'entry')}</button><button class="btn" data-exp>Export CSV</button>${can('imp') ? '<button class="btn" data-imp>Import CSV</button>' : ''}</div></div>`;
-  const bindHead = () => { $('[data-new]', main).onclick = () => openForm(t); $('[data-exp]', main).onclick = () => moduleExport(key, t); const im = $('[data-imp]', main); if (im) im.onclick = () => moduleImport(t); };
+    <div class="actions"><button class="btn primary" data-new>＋ New ${esc(m.master ? m.nav.replace(/s$/, '') : 'entry')}</button>${key === 'expenditure' ? '<button class="btn gold" data-vscan>Upload scanned vouchers</button>' : ''}<button class="btn" data-exp>Export CSV</button>${can('imp') ? '<button class="btn" data-imp>Import CSV</button>' : ''}</div></div>`;
+  const bindHead = () => { $('[data-new]', main).onclick = () => openForm(t); $('[data-exp]', main).onclick = () => moduleExport(key, t); const vs = $('[data-vscan]', main); if (vs) vs.onclick = openVoucherScan; const im = $('[data-imp]', main); if (im) im.onclick = () => moduleImport(t); };
   const bindTabs = () => $$('[data-tab]', main).forEach(b => b.onclick = () => { if (key === 'estimates') ST.estTab = b.dataset.tab; else ST.expTab = b.dataset.tab; draw(); });
   draw();
 }

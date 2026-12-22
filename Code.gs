@@ -176,6 +176,12 @@ function doPost(e) {
     } catch (err) { return out_({ ok: false, error: String(err.message || err) }); }
   }
 
+  if (body.action === 'ocrVoucher') {       // text of a scanned voucher, for filling Expenditure (the scan itself is not kept)
+    try {
+      return out_({ ok: true, text: ocrText_(Utilities.newBlob(Utilities.base64Decode(body.data), body.mime || 'application/pdf', String(body.name || 'voucher'))) });
+    } catch (err) { return out_({ ok: false, error: String(err.message || err) }); }
+  }
+
   if (body.action === 'users' || body.action === 'userSave' || body.action === 'userDelete') {
     if (!ROLES[who.role].users) return out_({ ok: false, error: 'Only the Admin can manage users.' });
     const all = users_();
