@@ -221,7 +221,8 @@ table.items td{padding:4px}
 table.items input,table.items textarea{width:100%;font:inherit;font-size:13px;padding:5px 6px;border:1px solid var(--line);border-radius:5px;background:#fff;box-sizing:border-box}
 table.items textarea{min-height:34px;resize:vertical}
 table.items .w-item{min-width:240px}table.items .w-num{width:96px}table.items .w-sm{width:80px}
-table.vscan select{width:100%;font:inherit;font-size:13px;padding:5px 6px;border:1px solid var(--line);border-radius:5px;background:#fff}table.vscan .w-est{min-width:320px}table.vscan [data-k=vno],table.vscan [data-k=fin]{min-width:112px}table.vscan input[type=checkbox]{width:auto}table.vscan .v-file{min-width:120px;max-width:190px;overflow-wrap:anywhere}table.vimp select{display:block;width:100%;min-width:260px;max-width:420px;font:inherit;font-size:13px;padding:5px 6px;margin-top:4px;border:1px solid var(--line);border-radius:5px;background:#fff}table.vimp .help{font-size:11.5px;color:var(--muted)}table.vimp input[type=checkbox]{width:auto}table.vscan select+select{margin-top:4px}table.vscan .help{font-size:11.5px;color:var(--muted);margin-top:4px}
+table.vscan select{width:100%;font:inherit;font-size:13px;padding:5px 6px;border:1px solid var(--line);border-radius:5px;background:#fff}table.vscan .w-est{min-width:320px}table.vscan [data-k=vno],table.vscan [data-k=fin]{min-width:112px}table.vscan input[type=checkbox]{width:auto}table.vscan .v-file{min-width:120px;max-width:190px;overflow-wrap:anywhere}table.vimp select{display:block;width:100%;min-width:260px;max-width:420px;font:inherit;font-size:13px;padding:5px 6px;margin-top:4px;border:1px solid var(--line);border-radius:5px;background:#fff}table.vimp .help{font-size:11.5px;color:var(--muted)}table.vimp input[type=checkbox]{width:auto}table.vscan select+select{margin-top:4px}table.vscan .entered{margin:4px 0 6px;padding:6px 8px;font-size:12px}table.vscan .entered td,table.vscan .entered th{padding:4px 6px;font-size:12px;position:static}
+table.vscan .help{font-size:11.5px;color:var(--muted);margin-top:4px}
 nav.side a[hidden]{display:none!important}
 .login-box{background:var(--card);border-radius:var(--radius);box-shadow:var(--shadow);padding:24px 26px;width:100%;max-width:360px;display:flex;flex-direction:column;gap:10px;border-top:4px solid var(--gold)}
 .login-box h2{margin:0}
@@ -1421,7 +1422,7 @@ function openForm(t, existing) {
     });
   }
   bindForm();
-  let warnOk = false;
+  let warnOk = false, dupOk = '';
   function save() {
     readForm(bg, t, r); m.hook?.(r, 'save'); errs = {};
     FIELDS[t].forEach(f => { if (f.when && !f.when(r)) r[f.k] = LINK_T.includes(f.t) ? null : ''; });
@@ -1429,6 +1430,11 @@ function openForm(t, existing) {
     ['fin', 'amount', 'cost'].forEach(k => { if (r[k] !== null && r[k] !== undefined && r[k] !== '' && num(r[k]) < 0) errs[k] = 'Must be zero or more'; });
     if (Object.keys(errs).length) { rerender(); toast('Please fill the required fields.', true); return false; }
     const msg = m.validate?.(r);
+    /* the same voucher entered a second time; an edit is checked only when the estimate, date or amount was changed */
+    if (t === 'expenditure' && !msg && !(existing && +existing.estimateId === +r.estimateId && existing.voucherDate === r.voucherDate && num(existing.fin) === num(r.fin))) {
+      const d = sameVouchers(r);
+      if (d.entered.length && dupOk !== d.key) { modal('Already entered', `<p>A voucher with the same SO No, date, estimate and amount is already saved. This entry was <b>not saved</b>.</p>${enteredHTML(d.entered)}<p>If this is another voucher, press Different voucher to save it.</p>`, [{ label: 'Cancel' }, { label: 'Different voucher', cls: 'primary', onClick: () => { dupOk = d.key; if (save() !== false) bg.remove(); } }]); return false; }
+    }
     const blk = !msg && m.block?.(r);
     if (blk) { modal(EXCESS, blk, [{ label: 'OK', cls: 'primary' }], 'sm'); return false; }
     if (msg && !m.softValidate) { toast(msg, true); return false; }
@@ -1619,6 +1625,22 @@ function voucherAmount(text) {
   const rs = [...s.matchAll(/(?:\bRs\.?|₹|\bINR)\s*:?\s*(\d[\d,]*(?:\.\d{1,2})?)|(\d[\d,]*(?:\.\d{1,2})?)\s*\/-/gi)].flatMap(m => figs(m[1] || m[2]));
   return after(/passed\s+for(?:\s+payment)?|net\s+(?:amount|payable|total)|pay(?:able)?\s+(?:rs|₹)|sum\s+of/gi, true) ?? after(/grand\s+total|\btotal\b/gi) ?? (rs.length ? Math.max(...rs) : null);
 }
+/* Saved expenditure for the same SO No, estimate and amount; entered = also the same voucher date (or the same scan), so probably the same voucher */
+const scanNote = file => 'Scan: ' + file.name;
+function sameVouchers(r, scan) {
+  const so = v => String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const like = !(num(r.fin) > 0) ? [] : DB.expenditure.filter(e => +e.id !== +r.id && Math.abs(num(e.fin) - num(r.fin)) < 0.005 &&
+    (e.estimateId && r.estimateId ? +e.estimateId === +r.estimateId : !!so(r.soNo) && so(e.soNo) === so(r.soNo) && (low(e.work) === low(r.work) || nameMatch(e.work, nameWords(r.work)) >= .5)));
+  const hit = e => (!!r.voucherDate && e.voucherDate === r.voucherDate) || (!!scan && String(e.remarks || '').split(' | ').includes(scan));
+  const entered = like.filter(hit);
+  return { entered, other: like.filter(e => !hit(e)), key: JSON.stringify([r.estimateId, r.voucherDate, num(r.fin), entered.map(e => +e.id)]) };
+}
+function enteredHTML(list) {
+  const e = list[0];
+  return `<div class="notice bad entered"><b>Already entered.</b> SO No ${esc(e.soNo || '—')} · ${esc(e.work || '—')}
+    <div class="table-wrap" style="margin-top:6px"><table class="data"><thead><tr><th class="nosort">ID</th><th class="nosort">Voucher No</th><th class="nosort">Voucher date</th><th class="nosort num">Amount</th><th class="nosort">Remarks</th></tr></thead>
+    <tbody>${list.slice(0, 5).map(x => `<tr><td>${esc(x.id)}</td><td>${esc(x.voucherNo || '—')}</td><td class="nowrap">${fmtDate(x.voucherDate) || '—'}</td><td class="num">${inr(x.fin)}</td><td>${esc(x.remarks || '—')}</td></tr>`).join('')}</tbody></table></div>${list.length > 5 ? `and ${list.length - 5} more` : ''}</div>`;
+}
 const SCAN_EXT = /\.(pdf|jpe?g|png|webp|gif|bmp|tiff?)$/i;
 /* Large photos are made smaller before sending, so reading is quicker */
 async function scanData(file) {
@@ -1656,19 +1678,19 @@ function openVoucherScan() {
   const onEsc = e => { if (!bg.isConnected) { window.removeEventListener('keydown', onEsc, true); rows.forEach(x => URL.revokeObjectURL(x.url)); return; } if (e.key === 'Escape' && rows.length) e.stopPropagation(); };
   window.addEventListener('keydown', onEsc, true);
 
-  const scanNote = x => 'Scan: ' + x.file.name;
-  const already = x => DB.expenditure.find(e => +e.estimateId === +x.est && num(e.fin) === num(x.fin) && String(e.remarks || '').split(' | ').includes(scanNote(x)));
   /* Voucher numbers for the ticked rows, then what stops each row from being saved */
   function check() {
     const used = {}, spent = {}, spentI = {};
     rows.forEach(x => { if (x.pick && x.est && x.vEdit) (used[x.est] ||= []).push(x.vno); });
     rows.forEach(x => {
-      x.bad = []; const es = x.est ? estById(x.est) : null;
+      x.bad = []; x.dup = null; const es = x.est ? estById(x.est) : null;
       if (!es) { x.bad.push('Choose the estimate'); if (!x.vEdit) x.vno = ''; return; }
       if (!x.vEdit) { x.vno = x.pick ? voucherNoFor(es, used[x.est]) : ''; if (x.pick) (used[x.est] ||= []).push(x.vno); }
       if (!(num(x.fin) > 0)) x.bad.push('Enter the amount');
       if (!x.date) x.bad.push('Enter the date');
       if (x.vEdit && x.vno && (DB.expenditure.some(e => +e.estimateId === +x.est && low(e.voucherNo) === low(x.vno)) || used[x.est]?.filter(v => low(v) === low(x.vno)).length > 1)) x.bad.push(`Voucher No ${x.vno} is already used for this SO No`);
+      x.dup = sameVouchers({ estimateId: x.est, soNo: es.soNo, work: es.name, voucherDate: x.date, fin: x.fin }, scanNote(x.file));
+      if (x.dup.entered.length && x.okKey !== x.dup.key) x.bad.push('Choose Cancel or Different voucher');
       const it = itemById(es, x.item); if (!it) x.bad.push('Choose the item of work');
       const e = excessOf(es, it, x.fin, estSpent(es.id) + (spent[x.est] || 0), it ? itemSpent(es, it) + (spentI[x.item] || 0) : 0);
       if (e) x.bad.push(`${EXCESS}. ${e.short}`);
@@ -1688,7 +1710,12 @@ function openVoucherScan() {
     if (es) out.push(`${esc(es.division)} · ${esc(es.range)} range`);
     if (es && x.itemRead && x.item) out.push('Item of work found by its words on the scan, please check');
     if (es && x.date && fyOf(x.date) !== es.year) out.push(`<span class="neg">The date is outside the estimate's year ${esc(es.year)}</span>`);
-    const dup = already(x); if (dup) out.push(`<span class="neg">Looks already entered: ID ${esc(dup.id)}, ${esc(dup.voucherNo || 'no voucher no')}</span>`);
+const D = x.dup;
+    if (D?.entered.length && x.okKey !== D.key) out.push(`${enteredHTML(D.entered)}<span class="actions"><button type="button" class="btn small" data-rm>Cancel</button><button type="button" class="btn small primary" data-diff>Different voucher</button></span>`);
+    else if (D?.entered.length) out.push(`<span class="badge info">Different voucher</span> chosen by you; same details as ID ${esc(D.entered.map(e => e.id).slice(0, 5).join(', '))}`);
+    else if (D?.other.length) out.push(`Same amount already entered on another date: ${D.other.slice(0, 3).map(e => `ID ${esc(e.id)} (${esc(e.voucherNo || 'no voucher no')}, ${fmtDate(e.voucherDate) || 'no date'})`).join('; ')}`);
+    const twin = x.est && num(x.fin) > 0 && rows.slice(0, rows.indexOf(x)).find(y => y.est === x.est && y.date === x.date && num(y.fin) === num(x.fin));
+    if (twin && !(D?.entered.length && x.okKey !== D.key)) out.push(`Same SO No, date and amount as ${esc(twin.file.name)} in this list. Untick one if it is the same voucher`);
     if (x.bad.length && (x.pick || x.st === 'ok')) out.push(`<span class="neg">${esc(x.bad.join('. '))}</span>`);
     return out.join('<br>');
   }
@@ -1728,8 +1755,9 @@ function openVoucherScan() {
       try {
         x.text = await readVoucher(x.file);
         x.found = findEstimate(x.text, x.path, ests()); x.est = x.found.es?.id ?? null; readItem(x); x.fin = voucherAmount(x.text); x.st = 'ok';
-        x.pick = x.found.sure && num(x.fin) > 0 && !already(x);
-        if (x.pick) { check(); x.pick = !x.bad.length; }
+        x.pick = x.found.sure && num(x.fin) > 0;
+        /* the same amount on another date may be the same voucher or, say, next month's wages: the user ticks it */
+        if (x.pick) { check(); x.pick = !x.bad.length && !x.dup?.other.length; }
       } catch (e) { x.st = 'err'; x.err = e.message; if (e.stop) { stopped = e.message; rows.filter(r => r.st === 'wait').forEach(r => { r.st = 'err'; r.err = e.message; drawRow(r); }); } }
       if (!bg.isConnected) break;
       if (rows.includes(x)) drawRow(x); refresh();
@@ -1762,8 +1790,9 @@ function openVoucherScan() {
   tb.addEventListener('click', e => {
     const b = e.target.closest('button'), x = b && rowOf(b); if (!x || saving) return;
     if ('rm' in b.dataset) { rows.splice(rows.indexOf(x), 1); b.closest('tr').remove(); if (!rows.some(r => r.url === x.url)) URL.revokeObjectURL(x.url); refresh(); }
+    else if ('diff' in b.dataset) { x.okKey = x.dup.key; x.pick = true; refresh(); }
     else if ('retry' in b.dataset) { x.st = 'wait'; drawRow(x); refresh(); start(); }
-    else if ('copy' in b.dataset) { const y = { ...x, id: ++seq, fin: null, vno: '', vEdit: false, pick: false, bad: [] }; rows.splice(rows.indexOf(x) + 1, 0, y); drawRow(y); b.closest('tr').after($(`tr[data-id="${y.id}"]`, tb)); refresh(); }
+    else if ('copy' in b.dataset) { const y = { ...x, id: ++seq, fin: null, vno: '', vEdit: false, pick: false, bad: [], okKey: '' }; rows.splice(rows.indexOf(x) + 1, 0, y); drawRow(y); b.closest('tr').after($(`tr[data-id="${y.id}"]`, tb)); refresh(); }
   });
   /* The latest sheet data is loaded first, so record IDs and voucher numbers used on another computer are not repeated */
   async function save() {
@@ -1773,12 +1802,12 @@ function openVoucherScan() {
     if (why) { refresh(); toast('Nothing was saved. The latest Google Sheet data could not be loaded: ' + why, true); return; }
     refresh();
     const pick = rows.filter(x => x.pick); if (!pick.length) return;
-    if (pick.some(x => x.bad.length)) { toast('The records changed on another computer. Please check the rows marked in red.', true); return; }
+    if (pick.some(x => x.bad.length)) { toast('Nothing was saved. The records changed on another computer, so please check the rows marked in red.', true); return; }
     let id = nextId('expenditure', START_ID.expenditure);
     const recs = pick.map(x => {
       const es = estById(x.est);
       const r = Object.fromEntries(FIELDS.expenditure.map(f => [f.k, f.t === 'num' || LINK_T.includes(f.t) ? null : '']));
-      Object.assign(r, { id: id++, year: es.year, division: es.division, range: es.range, estimateId: +es.id, itemId: +x.item, month: monthOf(x.date), soNo: es.soNo, voucherNo: x.vno, voucherDate: x.date, fin: num(x.fin), remarks: scanNote(x) });
+      Object.assign(r, { id: id++, year: es.year, division: es.division, range: es.range, estimateId: +es.id, itemId: +x.item, month: monthOf(x.date), soNo: es.soNo, voucherNo: x.vno, voucherDate: x.date, fin: num(x.fin), remarks: scanNote(x.file) });
       MODS.expenditure.hook(r, 'save'); return r;
     });
     DB.expenditure.push(...recs); rows.splice(0, rows.length, ...rows.filter(x => !x.pick));
