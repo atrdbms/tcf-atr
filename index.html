@@ -1073,39 +1073,43 @@ function recDetails(t, r) {
 function deleteRecord(t, r) {
   const name = `${esc(MODS[t].nav)} record <b>${esc(r.id)}</b>`, details = recDetails(t, r);
   modal('Delete record? Step 1 of 2', `<p>Check that this is the ${name} you want to delete.</p><div class="table-wrap"><table class="recinfo">${details}</table></div>`,
-    [{ label: 'Cancel' }, { label: 'Yes, continue', cls: 'danger', onClick: () => { askPassword(); } }], 'sm');
-  function askPassword() {
-    let busy = false;
-    const bg = modal('Delete record? Step 2 of 2', `<p>To delete ${name}, enter the password for your login <b>${esc(AUTH?.user)}</b>. This cannot be undone (unless you restore a backup).</p>
-      <form class="form" novalidate><div class="f full"><label for="del_pass">Your password</label><input id="del_pass" type="password" autocomplete="new-password"><span class="err" id="del_err" role="alert"></span></div></form>`,
-      [{ label: 'Cancel' }, { label: 'Delete', cls: 'danger', onClick: () => { check(); return false; } }], 'sm');
-    const inp = $('#del_pass', bg), err = $('#del_err', bg), btn = $('footer .danger', bg);
-    $('form', bg).onsubmit = e => { e.preventDefault(); check(); };
-    inp.focus();
-    async function check() {
-      if (busy) return;
-      const pass = inp.value, user = AUTH?.user, c = syncCfg();
-      if (!pass) { err.textContent = 'Enter your password.'; inp.focus(); return; }
-      if (!user || !c.url) { err.textContent = 'Your password could not be checked, so the record was not deleted.'; return; }
-      busy = true; btn.disabled = true; btn.textContent = 'Checking…'; err.textContent = '';
-      let fail = '';
-      try {
-        const j = await callSheets(c.url, { method: 'POST', body: JSON.stringify({ action: 'login', user, pass }), signal: AbortSignal.timeout(60000) });
-        if (!j.session || j.user !== user) fail = 'Your password could not be checked, so the record was not deleted.';
-        else if (j.role !== 'admin' && j.role !== 'technical') fail = 'Your login is not allowed to delete records.';
-      } catch (e) { fail = /wrong user name or password/i.test(e.message) ? 'Wrong password. The record was not deleted.' : 'Your password could not be checked, so the record was not deleted. ' + e.message; }
-      if (!bg.isConnected || AUTH?.user !== user) return;   /* cancelled or signed out while checking */
-      busy = false; btn.disabled = false; btn.textContent = 'Delete';
-      if (fail) { err.textContent = fail; inp.value = ''; inp.focus(); return; }
+    [{ label: 'Cancel' }, { label: 'Yes, continue', cls: 'danger', onClick: () => askPassword('Delete record? Step 2 of 2', `To delete ${name}`, 'Delete', 'the record was not deleted', () => {
       /* The sheet data may have been reloaded meanwhile: delete only the record that was shown */
       const now = MODS[t].find ? MODS[t].find(r.id) : DB[t].find(x => String(x.id) === String(r.id));
       const why = !now || recDetails(t, now) !== details ? 'This record was changed or removed by someone else in the meantime, so it was not deleted. Please check it again.' : MODS[t].canDelete?.(now);
-      $('.x', bg).click();
       if (why) { render(); modal('Not deleted', `<p>${esc(why)}</p>`, null, 'sm'); return; }
       if (MODS[t].del) { const ops = MODS[t].del(now); saveDB(); enqueue(ops); }
       else { DB[t] = DB[t].filter(x => x !== now); saveDB(); enqueue([{ t, id: now.id, del: true, headers: [], row: [] }]); }
       toast('Record deleted.'); render();
-    }
+    }) }], 'sm');
+}
+/* Second step of anything that deletes records: onOk runs only after the Apps Script accepts the signed-in user's password.
+   what: "To delete …", not: what did not happen when the password is wrong or can't be checked. */
+function askPassword(title, what, okLabel, not, onOk) {
+  let busy = false;
+  const bg = modal(title, `<p>${what}, enter the password for your login <b>${esc(AUTH?.user)}</b>. This cannot be undone on this site.</p>
+    <form class="form" novalidate><div class="f full"><label for="del_pass">Your password</label><input id="del_pass" type="password" autocomplete="new-password"><span class="err" id="del_err" role="alert"></span></div></form>`,
+    [{ label: 'Cancel' }, { label: okLabel, cls: 'danger', onClick: () => { check(); return false; } }], 'sm');
+  const inp = $('#del_pass', bg), err = $('#del_err', bg), btn = $('footer .danger', bg), unchecked = `Your password could not be checked, so ${not}.`;
+  $('form', bg).onsubmit = e => { e.preventDefault(); check(); };
+  inp.focus();
+  async function check() {
+    if (busy) return;
+    const pass = inp.value, user = AUTH?.user, c = syncCfg();
+    if (!pass) { err.textContent = 'Enter your password.'; inp.focus(); return; }
+    if (!user || !c.url) { err.textContent = unchecked; return; }
+    busy = true; btn.disabled = true; btn.textContent = 'Checking…'; err.textContent = '';
+    let fail = '';
+    try {
+      const j = await callSheets(c.url, { method: 'POST', body: JSON.stringify({ action: 'login', user, pass }), signal: AbortSignal.timeout(60000) });
+      if (!j.session || j.user !== user) fail = unchecked;
+      else if (j.role !== 'admin' && j.role !== 'technical') fail = 'Your login is not allowed to delete records.';
+    } catch (e) { fail = /wrong user name or password/i.test(e.message) ? `Wrong password, so ${not}.` : unchecked + ' ' + e.message; }
+    if (!bg.isConnected || AUTH?.user !== user) return;   /* cancelled or signed out while checking */
+    busy = false; btn.disabled = false; btn.textContent = okLabel;
+    if (fail) { err.textContent = fail; inp.value = ''; inp.focus(); return; }
+    $('.x', bg).click();
+    onOk();
   }
 }
 
@@ -1714,20 +1718,13 @@ function checkImport(t, rows) {
 }
 function moduleImport(t) {
   const html = `<p>Import a CSV file downloaded from the Google Sheet (<i>File → Download → Comma-separated values</i>) or exported from this site. Columns are matched by their header names (${FIELDS[t].filter(f => !['hidden', 'ro'].includes(f.t)).map(f => esc(f.h)).join(', ')}).</p>
-    <div class="notice info">Entries that are already saved are not added again, even if you import the same file more than once. You will see what is new before anything is saved.</div>
-    <div class="form"><div class="f full"><label>CSV file</label><input type="file" accept=".csv,text/csv" id="imp_file"></div>
-    <div class="f full"><label>How to import</label><select id="imp_mode"><option value="merge">Add new rows and update rows with the same ID</option><option value="replace">Replace all ${esc(MODS[t].nav)} records</option></select></div></div>`;
+    <div class="notice info">Entries that are already saved are not added again, even if you import the same file more than once. A row with the ID of a saved entry can update that entry. Importing never deletes a record. You will see what is new or changed before anything is saved.</div>
+    <div class="form"><div class="f full"><label>CSV file</label><input type="file" accept=".csv,text/csv" id="imp_file"></div></div>`;
   modal(`Import ${MODS[t].nav} from CSV`, html, [{ label: 'Cancel' }, { label: 'Import', cls: 'primary', onClick: bg => {
     const file = $('#imp_file', bg).files[0]; if (!file) { toast('Choose a CSV file.', true); return false; }
-    const mode = $('#imp_mode', bg).value;
     file.text().then(txt => {
       try {
-        const rows = parseCSV(txt);
-        if (mode === 'merge') { checkImport(t, rows); return; }
-        const res = importInto(t, rows, mode); saveDB();
-        /* send the imported rows to the Google Sheet as well (the sheet is the master copy) */
-        enqueue([...res.removed.map(r => ({ t, id: r.id, del: true, headers: [], row: [] })), ...res.recs.map(r => opUpsert(t, r))]);
-        render(); toast(`Imported: ${res.added} added, ${res.updated} updated${res.removed.length ? `, ${res.removed.length} removed` : ''}. Sending to Google Sheets…` + (res.missing.length ? ` Columns not found: ${res.missing.join(', ')}.` : ''));
+        checkImport(t, parseCSV(txt));
       }
       catch (e) { toast('Import failed: ' + e.message, true); }
     });

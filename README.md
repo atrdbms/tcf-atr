@@ -23,7 +23,7 @@ Live site: https://atrdbms.github.io/tcf-atr/
 ## Data and automatic sync
 - With `Code.gs` deployed as a Google Apps Script web app, sync is automatic. Every save or delete is written to the matching sheet row. The site loads the latest sheet data when it opens and every 5 minutes after that. Changes made while offline are queued and sent later.
 - Expenditure rows get an **APO ID** column and receipts get a **Revenue Item ID** column, so the links survive the trip through the sheets.
-- **Import CSV** never adds an entry that is already saved. Rows are matched by ID first, then by their details (receipts: date, revenue item, amount and receipt no). A check screen lists new, changed and skipped rows before anything is saved, and a skipped row can be ticked if it is really a separate entry. If the latest sheet data cannot be loaded, the import stops and offers "Try again".
+- **Import CSV** never adds an entry that is already saved. Rows are matched by ID first, then by their details (receipts: date, revenue item, amount and receipt no). A check screen lists new, changed and skipped rows before anything is saved, and a skipped row can be ticked if it is really a separate entry. If the latest sheet data cannot be loaded, the import stops and offers "Try again". Importing never deletes a record.
 
 - **Component names** are compared with the Activities master list. **Check component names** (Expenditure) lists the saved entries with a name that is not in the list, with the likely right name, and an entry changes only when Correct is pressed. The import check screen does the same for the rows of a CSV file before they are saved.
 
