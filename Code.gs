@@ -92,7 +92,7 @@ function login_(body) {
   const u = users_()[user];
   if (u && hash_(u.salt, pass) === u.hash) {
     const s = makeSession_(user, u.role, u.division, u.passAt);
-    return out_({ ok: true, user: user, name: u.name || user, role: u.role, division: u.division || '', series: u.series || 0, session: s.session, exp: s.exp });
+    return out_({ ok: true, user: user, name: u.name || user, role: u.role, division: u.division || '', series: u.series || 0, mustChange: !!u.given || !u.passAt, session: s.session, exp: s.exp });
   }
   Utilities.sleep(1500);   // slow down password guessing
   if (user === ADMIN_USER && ADMIN_PASSWORD === 'CHANGE-THIS-PASSWORD') return out_({ ok: false, error: 'Set ADMIN_PASSWORD in the Apps Script and deploy a new version first.' });
@@ -110,7 +110,7 @@ function changePassword_(who, body) {
     if (!u || hash_(u.salt, String(body.old || '')) !== u.hash) { Utilities.sleep(1500); return out_({ ok: false, error: 'The present password is wrong.' }); }
     if (pass.length < 6) return out_({ ok: false, error: 'Password must be at least 6 characters.' });
     if (pass === String(body.old)) return out_({ ok: false, error: 'The new password is the same as the present one.' });
-    setPassword_(u, pass); saveUsers_(all);
+    setPassword_(u, pass); delete u.given; saveUsers_(all);
     const s = makeSession_(who.user, u.role, u.division, u.passAt);   // this browser stays signed in, others have to sign in again
     return out_({ ok: true, session: s.session, exp: s.exp });
   } finally { lock.releaseLock(); }
@@ -299,6 +299,7 @@ function doPost(e) {
       if (body.pass) {
         if (String(body.pass).length < 6) return out_({ ok: false, error: 'Password must be at least 6 characters.' });
         setPassword_(u, String(body.pass));
+        u.given = true;                       // set by the Admin: the user is asked for an own password at sign-in
       }
       if (!u.hash) return out_({ ok: false, error: 'A password is required.' });
       if (body.division !== undefined) u.division = body.division || '';
