@@ -246,6 +246,7 @@ table.rep .num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-
 table.rep td.wrap{min-width:200px}
 table.rep tfoot td{font-weight:700;background:#f6efd2}
 table.rep.compact th,table.rep.compact td{padding:3px 4px;font-size:11px}
+table.rep.compact th.num{white-space:normal}
 .rep-grand{display:flex;flex-wrap:wrap;gap:6px 18px;justify-content:flex-end;margin-top:12px;padding:8px 10px;background:#f6efd2;border:1px solid #e3d59a;font-size:13px}
 .rep-grand b{margin-left:6px}
 .rep-foot{display:flex;justify-content:space-between;gap:20px;margin-top:40px;font-size:11px;color:var(--ink-2)}
@@ -476,6 +477,9 @@ const todayISO = () => new Date(Date.now() - new Date().getTimezoneOffset() * 6e
 const low = s => String(s ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
 const uniq = a => [...new Set(a.filter(x => x !== '' && x !== null && x !== undefined))];
 const monthIdx = m => CFG.months.indexOf(m);
+/* Month with its calendar year for the reports: ('April', '2026-27') is April-26, ('January', '2026-27') is January-27 */
+function monthYr(m, fy) { const y = /^(\d{4})-\d{2}$/.exec(fy || ''), i = monthIdx(m); return y && i >= 0 ? `${m}-${String((+y[1] + (i > 8 ? 1 : 0)) % 100).padStart(2, '0')}` : m; }
+const isMonthYr = v => typeof v === 'string' && /^[A-Z][a-z]+-\d{2}$/.test(v) && monthIdx(v.slice(0, -3)) >= 0;
 function parseFin(v, lakhsIfRs = true) { /* "Rs2.000" in APO sheet = lakhs */
   if (typeof v === 'number') return v;
   const s = String(v ?? '').trim(); if (!s) return null;
@@ -1582,6 +1586,8 @@ function monthsInRange(F) { const fi = monthIdx(F.from || 'April'), ti = monthId
 function buildReport(id, F) {
   const M = monthsInRange(F), S = [];
   const mcol = h => ({ h, money: 1 });
+  /* With all years together a month column adds up several years, so it has no year */
+  const mhead = m => F.year ? monthYr(m, F.year) : m.slice(0, 3);
   if (id === 'consolidated') {
     const rows = divisions().filter(d => !F.division || d === F.division).map(d => {
       const G = { ...F, division: d };
@@ -1593,7 +1599,7 @@ function buildReport(id, F) {
     tot[6] = tot[3] ? (tot[3] - tot[5]) / tot[3] * 100 : 0;
     /* APO has no month: with a period chosen, balance and utilisation use spending from April to the end of the period. */
     const part = (F.from && F.from !== 'April') || (F.to && F.to !== 'March');
-    const balH = part ? `Balance (Apr–${(F.to || 'March').slice(0, 3)})` : 'Balance';
+    const balH = part ? `Balance (${mhead('April')} to ${mhead(F.to || 'March')})` : 'Balance';
     S.push({ heading: 'Division-wise abstract', cols: [{ h: 'Division' }, mcol('APO amount'), mcol('PCCF approved (out of APO)'), mcol('Total (APO + PCCF)'), mcol('Expenditure'), mcol(balH), { h: 'Utilisation %', pct: 1 }, mcol('Receipts'), mcol('Cheques issued'), mcol('of which reimbursement')], rows, total: tot });
     const comps = uniq(repFilterRows('apo', F, { noMonth: 1 }).map(a => a.component).concat(repFilterRows('expenditure', F).map(e => e.component), pccfRows(F).map(e => e.component))).sort();
     const cr = comps.map(c => { const G = { ...F, component: c }; const ap = sumBy(repFilterRows('apo', G, { noMonth: 1 }), 'fin'), pc = sumBy(pccfRows(G), 'fin'), ex = sumBy(repFilterRows('expenditure', G), 'fin'), exc = sumBy(repFilterRows('expenditure', { ...G, from: 'April' }), 'fin'); return [c, ap, pc, ap + pc, ex, ap + pc - exc, ap + pc ? exc / (ap + pc) * 100 : 0]; });
@@ -1632,14 +1638,14 @@ function buildReport(id, F) {
       S.grand = ['APO', P, 'PCCF approved', pp, 'Spent', E + ps, 'Balance', P + pp - E - ps];
     } else S.grand = ['Grand total – APO', P, 'Spent', E, 'Balance', P - E];
     const un = exp.filter(e => !(e.apoId && apoById(e.apoId)) && !(estById(e.estimateId) && isOutApo(estById(e.estimateId))));
-    if (un.length) S.push({ heading: 'Expenditure not linked to an APO work (including spending against estimates within the APO)', cols: [{ h: 'Exp. ID' }, { h: 'Month' }, { h: 'Division' }, { h: 'Component' }, { h: 'Activity' }, { h: 'Name of the work', wrap: 1 }, mcol('Amount')], rows: un.map(e => [e.id, e.month, e.division, e.component, e.activity, e.work, e.fin]), total: ['', '', '', '', '', 'Total', sumBy(un, 'fin')] });
+    if (un.length) S.push({ heading: 'Expenditure not linked to an APO work (including spending against estimates within the APO)', cols: [{ h: 'Exp. ID' }, { h: 'Month' }, { h: 'Division' }, { h: 'Component' }, { h: 'Activity' }, { h: 'Name of the work', wrap: 1 }, mcol('Amount')], rows: un.map(e => [e.id, monthYr(e.month, e.year), e.division, e.component, e.activity, e.work, e.fin]), total: ['', '', '', '', '', 'Total', sumBy(un, 'fin')] });
   }
   if (id === 'expReg') {
     const exp = repFilterRows('expenditure', F).sort((a, b) => a.component.localeCompare(b.component) || monthIdx(a.month) - monthIdx(b.month) || a.id - b.id);
     uniq(exp.map(e => e.component)).forEach(c => {
       const L = exp.filter(e => e.component === c);
       S.push({ heading: c, cols: [{ h: 'ID' }, { h: 'Month' }, { h: 'Division' }, { h: 'Range' }, { h: 'Activity' }, { h: 'Name of the work', wrap: 1 }, { h: 'SO No', wrap: 1 }, { h: 'Voucher No' }, { h: 'Voucher date', date: 1 }, { h: 'Qty', num: 1 }, mcol('Amount')],
-        rows: L.map(e => [e.id, e.month, e.division, e.range, e.activity, e.work, e.soNo, e.voucherNo, e.voucherDate, e.qty, e.fin]), total: ['', '', '', '', '', '', '', '', '', 'Sub-total', sumBy(L, 'fin')] });
+        rows: L.map(e => [e.id, monthYr(e.month, e.year), e.division, e.range, e.activity, e.work, e.soNo, e.voucherNo, e.voucherDate, e.qty, e.fin]), total: ['', '', '', '', '', '', '', '', '', 'Sub-total', sumBy(L, 'fin')] });
     });
     S.grand = ['Grand total', sumBy(exp, 'fin'), 'Entries', exp.length];
   }
@@ -1649,10 +1655,10 @@ function buildReport(id, F) {
     const names = uniq(rows0.map(r => r[key])).sort();
     const rows = names.map(n => { const L = rows0.filter(r => r[key] === n); const v = M.map(m => sumBy(L.filter(r => r.month === m), 'fin')); return [n, ...v, v.reduce((a, b) => a + b, 0)]; });
     const tot = ['Total', ...M.map((m, i) => rows.reduce((s, r) => s + r[i + 1], 0))]; tot.push(tot.slice(1).reduce((a, b) => a + b, 0));
-    S.push({ heading: isE ? 'Component-wise monthly expenditure' : 'Revenue item-wise monthly receipts', cols: [{ h: isE ? 'Component' : 'Revenue item' }, ...M.map(m => mcol(m.slice(0, 3))), mcol('Total')], rows, total: tot, compact: 1 });
+    S.push({ heading: isE ? 'Component-wise monthly expenditure' : 'Revenue item-wise monthly receipts', cols: [{ h: isE ? 'Component' : 'Revenue item' }, ...M.map(m => mcol(mhead(m))), mcol('Total')], rows, total: tot, compact: 1 });
     if (!isE) {
       const modes = uniq(rows0.map(r => r.mode)); const mr = modes.map(md => { const v = M.map(m => sumBy(rows0.filter(r => r.mode === md && r.month === m), 'fin')); return [md, ...v, v.reduce((a, b) => a + b, 0)]; });
-      S.push({ heading: 'Mode of payment', cols: [{ h: 'Mode' }, ...M.map(m => mcol(m.slice(0, 3))), mcol('Total')], rows: mr, total: tot, compact: 1 });
+      S.push({ heading: 'Mode of payment', cols: [{ h: 'Mode' }, ...M.map(m => mcol(mhead(m))), mcol('Total')], rows: mr, total: tot, compact: 1 });
     }
   }
   if (id === 'recReg') {
@@ -1677,7 +1683,7 @@ function buildReport(id, F) {
   if (id === 'chqReg') {
     const ch = repFilterRows('cheques', F).sort((a, b) => monthIdx(a.month) - monthIdx(b.month) || (a.date || '').localeCompare(b.date || '') || a.id - b.id);
     S.push({ heading: 'Cheques issued', cols: [{ h: 'ID' }, { h: 'Month' }, { h: 'Division' }, { h: 'Cheque No' }, { h: 'Date', date: 1 }, mcol('Amount'), { h: 'Reimb.' }, { h: 'Scheme' }, { h: 'Proceeding' }],
-      rows: ch.map(c => [c.id, c.month, c.division, c.chequeNo, c.date, c.amount, c.reimbursement ? 'Yes' : 'No', c.schemeReimb, (c.proceeding || '').split('/').pop()]), total: ['', '', '', '', 'Total', sumBy(ch, 'amount'), '', '', ''] });
+      rows: ch.map(c => [c.id, monthYr(c.month, c.year), c.division, c.chequeNo, c.date, c.amount, c.reimbursement ? 'Yes' : 'No', c.schemeReimb, (c.proceeding || '').split('/').pop()]), total: ['', '', '', '', 'Total', sumBy(ch, 'amount'), '', '', ''] });
     const ds = uniq(ch.map(c => c.division));
     S.push({ heading: 'Summary by division', cols: [{ h: 'Division' }, { h: 'Cheques', num: 1 }, mcol('Amount'), mcol('Reimbursement'), mcol('Non-reimbursement')], rows: ds.map(d => { const L = ch.filter(c => c.division === d); const r = sumBy(L.filter(c => c.reimbursement), 'amount'); return [d, L.length, sumBy(L, 'amount'), r, sumBy(L, 'amount') - r]; }),
       total: ['Total', ch.length, sumBy(ch, 'amount'), sumBy(ch.filter(c => c.reimbursement), 'amount'), sumBy(ch.filter(c => !c.reimbursement), 'amount')] });
@@ -1697,8 +1703,8 @@ function repCell(c, v) {
 function repFiltersText(F) {
   const p = [`Financial year: ${F.year || 'All'}`, `Division: ${F.division || 'All'}`];
   if (F.range) p.push('Range: ' + F.range); if (F.component) p.push('Component: ' + F.component);
-  if (F.from && F.from === F.to) p.push('Month: ' + F.from);
-  else if ((F.from && F.from !== 'April') || (F.to && F.to !== 'March')) p.push(`Period: ${F.from || 'April'} to ${F.to || 'March'}`);
+  if (F.from && F.from === F.to) p.push('Month: ' + monthYr(F.from, F.year));
+  else if ((F.from && F.from !== 'April') || (F.to && F.to !== 'March')) p.push(`Period: ${monthYr(F.from || 'April', F.year)} to ${monthYr(F.to || 'March', F.year)}`);
   if (F.revitem && REPORTS.find(r => r.id === state('reports').rep)?.f.includes('revitem')) p.push('Revenue item: ' + F.revitem);
   if (F.mode) p.push('Mode: ' + F.mode); if (F.reimb) p.push('Reimbursement: ' + F.reimb);
   return p.join(' · ');
@@ -1715,15 +1721,17 @@ function reportHTML(rep, F, S) {
     ${sec}${grand}
     <div class="rep-foot"><span>Generated on ${esc(now)} from the TCF Scheme website</span><span class="sig">${F.division ? `Signature of the Forest Divisional Officer, ${esc(F.division)}` : 'Signature of the Accounts Officer / Field Director'}</span></div></div>`;
 }
+/* Excel reads April-26 as the 26th of April, so the downloads mark months as text */
 function reportExcel(rep, F, S) {
-  const style = '<style>td,th{border:1px solid #999;padding:3px 6px;font-family:Calibri,Arial;font-size:11pt;vertical-align:top} th{background:#e3ece6} .n{mso-number-format:"#,##0";text-align:right} .p{mso-number-format:"0.00";text-align:right} h3,h4{font-family:Calibri,Arial} tfoot td{font-weight:bold;background:#f6efd2}</style>';
+  const style = '<style>td,th{border:1px solid #999;padding:3px 6px;font-family:Calibri,Arial;font-size:11pt;vertical-align:top} th{background:#e3ece6} .n{mso-number-format:"#,##0";text-align:right} .p{mso-number-format:"0.00";text-align:right} .t{mso-number-format:"\\@"} h3,h4{font-family:Calibri,Arial} tfoot td{font-weight:bold;background:#f6efd2}</style>';
   const raw = (c, v) => v === null || v === undefined ? '' : c.money || c.num || c.pct ? (v === '' || isNaN(+v) ? esc(v) : +(+v).toFixed(2)) : c.date ? fmtDate(v) : esc(v);
-  const body = S.map(s => `<h4>${esc(s.heading)}</h4><table><thead><tr>${s.cols.map(c => `<th>${esc(c.h)}</th>`).join('')}</tr></thead><tbody>${s.rows.map(r => `<tr>${s.cols.map((c, i) => `<td class="${c.money || c.num ? 'n' : c.pct ? 'p' : ''}">${raw(c, r[i])}</td>`).join('')}</tr>`).join('')}</tbody>${s.total ? `<tfoot><tr>${s.cols.map((c, i) => `<td class="${c.money || c.num ? 'n' : c.pct ? 'p' : ''}">${raw(c, s.total[i])}</td>`).join('')}</tr></tfoot>` : ''}</table><br>`).join('');
+  const body = S.map(s => `<h4>${esc(s.heading)}</h4><table><thead><tr>${s.cols.map(c => `<th${isMonthYr(c.h) ? ' class="t"' : ''}>${esc(c.h)}</th>`).join('')}</tr></thead><tbody>${s.rows.map(r => `<tr>${s.cols.map((c, i) => `<td class="${c.money || c.num ? 'n' : c.pct ? 'p' : isMonthYr(r[i]) ? 't' : ''}">${raw(c, r[i])}</td>`).join('')}</tr>`).join('')}</tbody>${s.total ? `<tfoot><tr>${s.cols.map((c, i) => `<td class="${c.money || c.num ? 'n' : c.pct ? 'p' : ''}">${raw(c, s.total[i])}</td>`).join('')}</tr></tfoot>` : ''}</table><br>`).join('');
   return `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="utf-8">${style}</head><body><h3>Tiger Conservation Foundation Scheme – Amrabad Tiger Reserve</h3><h4>${esc(rep.name)}</h4><p>${esc(repFiltersText(F))}</p>${body}</body></html>`;
 }
 function reportCSV(rep, F, S) {
   const out = [['Tiger Conservation Foundation Scheme – Amrabad Tiger Reserve'], [rep.name], [repFiltersText(F)], []];
-  S.forEach(s => { out.push([s.heading]); out.push(s.cols.map(c => c.h)); s.rows.forEach(r => out.push(s.cols.map((c, i) => c.date ? fmtDate(r[i]) : r[i] ?? ''))); if (s.total) out.push(s.total.map(v => v ?? '')); out.push([]); });
+  const txt = v => isMonthYr(v) ? `="${v}"` : v ?? '';
+  S.forEach(s => { out.push([s.heading]); out.push(s.cols.map(c => txt(c.h))); s.rows.forEach(r => out.push(s.cols.map((c, i) => c.date ? fmtDate(r[i]) : txt(r[i])))); if (s.total) out.push(s.total.map(v => v ?? '')); out.push([]); });
   return '﻿' + toCSV(out);
 }
 function pageReports() {
