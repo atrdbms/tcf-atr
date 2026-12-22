@@ -1350,11 +1350,36 @@ function moduleExport(key, t) {
   let rows = filtered(key, t);
   if (MODS[key].rows) { const refs = new Set(rows.map(g => +g.id)); rows = DB[t].filter(e => refs.has(refOf(e))); } download(`TCF_${MODS[key].nav.replace(/\s+/g, '_')}_${todayISO()}.csv`, '﻿' + toCSV(exportRows(t, rows, false)));
 }
-/* Latest sheet data first, so entries imported from another computer are also recognised. False if the sheet could not be reached. */
-async function freshPull() {
-  if (!syncCfg().url) return true;
-  const t0 = Date.now(); while (SYNC.busy && Date.now() - t0 < 30000) await new Promise(r => setTimeout(r, 300));
-  const before = Date.now(); await autoPull(true); return SYNC.lastPull >= before;
+/* Latest sheet data first, so entries imported from another computer are also recognised. A refresh that is already running counts.
+   Tries three times; returns '' when the records are up to date, otherwise the reason they are not. */
+async function freshPull(stopped) {
+  if (!syncCfg().url) return '';
+  const t0 = Date.now(), wait = ms => new Promise(r => setTimeout(r, ms));
+  for (let n = 0; n < 3; n++) {
+    if (n) await wait(n * 2000);
+    for (const w = Date.now(); SYNC.busy && Date.now() - w < 180000;) { if (stopped()) return 'Cancelled'; await wait(250); }
+    if (stopped()) return 'Cancelled';
+    if (SYNC.lastPull >= t0) return '';
+    if (!AUTH) return 'Your sign-in has expired. Please sign in again.';
+    if (SYNC.busy) return 'The site is still sending earlier changes to the Google Sheet. Please wait for "Synced" at the top of the page.';
+    SYNC.err = ''; await autoPull(true);
+    if (SYNC.lastPull >= t0) return '';
+  }
+  return SYNC.err || 'The Google Sheet did not answer.';
+}
+/* Nothing can be imported until the file has been compared with the latest sheet data */
+function checkImport(t, rows) {
+  let stop = false;
+  const bg = modal(`Import ${MODS[t].nav} from CSV`, '<p>Checking the file against the latest Google Sheet data. This can take up to a minute…</p>', [{ label: 'Cancel', onClick: () => { stop = true; } }], 'sm');
+  freshPull(() => stop || !bg.isConnected).then(why => {
+    if (stop || !bg.isConnected) return;
+    bg.remove();
+    if (why) {
+      modal('Could not check for duplicates', `<div class="notice bad">The latest Google Sheet data could not be loaded, so nothing was imported.</div><p>Reason: ${esc(why)}</p>`, [{ label: 'Close' }, { label: 'Try again', cls: 'primary', onClick: () => checkImport(t, rows) }], 'sm');
+      return;
+    }
+    render(); reviewImport(planImport(t, rows));
+  }).catch(e => { bg.remove(); toast('Import failed: ' + e.message, true); });
 }
 function moduleImport(t) {
   const html = `<p>Import a CSV file downloaded from the Google Sheet (<i>File → Download → Comma-separated values</i>) or exported from this site. Columns are matched by their header names (${FIELDS[t].filter(f => !['hidden', 'ro'].includes(f.t)).map(f => esc(f.h)).join(', ')}).</p>
@@ -1364,10 +1389,10 @@ function moduleImport(t) {
   modal(`Import ${MODS[t].nav} from CSV`, html, [{ label: 'Cancel' }, { label: 'Import', cls: 'primary', onClick: bg => {
     const file = $('#imp_file', bg).files[0]; if (!file) { toast('Choose a CSV file.', true); return false; }
     const mode = $('#imp_mode', bg).value;
-    file.text().then(async txt => {
+    file.text().then(txt => {
       try {
         const rows = parseCSV(txt);
-        if (mode === 'merge') { toast('Checking the file against saved entries…'); const fresh = await freshPull(); reviewImport(planImport(t, rows), fresh); return; }
+        if (mode === 'merge') { checkImport(t, rows); return; }
         const res = importInto(t, rows, mode); saveDB();
         /* send the imported rows to the Google Sheet as well (the sheet is the master copy) */
         enqueue([...res.removed.map(r => ({ t, id: r.id, del: true, headers: [], row: [] })), ...res.recs.map(r => opUpsert(t, r))]);
@@ -1378,15 +1403,14 @@ function moduleImport(t) {
   } }]);
 }
 /* Shows what the CSV would add, change and skip. Nothing is saved until Import is pressed here. */
-function reviewImport(plan, fresh) {
+function reviewImport(plan) {
   const { t, out } = plan, missing = plan.missing.filter(h => !/^id/i.test(h)), of = k => out.filter(x => x.kind === k), n = nf0.format;
   const money = FIELDS[t].find(f => f.k === 'fin' || f.k === 'amount'), sum = a => money ? ` (${inr(a.reduce((s, x) => s + num(x.r[money.k]), 0))})` : '';
   const cols = MODS[t].cols.filter(c => !c.k.startsWith('_') && !['id', 'year', 'month', 'apoId'].includes(c.k) && FIELDS[t].some(f => f.k === c.k)).filter((c, i) => i < 7 || (money && c.k === money.k));
   const cell = (k, v) => { const f = FIELDS[t].find(y => y.k === k); return f.t === 'money' ? inr(v) : f.t === 'date' ? fmtDate(v) : f.t === 'bool' ? (v ? 'Yes' : 'No') : esc(v ?? '') || '—'; };
   const table = (list, last, note, tick) => `<div class="table-wrap" style="max-height:260px"><table class="data"><thead><tr>${tick ? '<th class="nosort"></th>' : ''}${cols.map(c => `<th class="nosort${c.money ? ' num' : ''}">${esc(c.h)}</th>`).join('')}${last ? `<th class="nosort">${last}</th>` : ''}</tr></thead><tbody>${list.map(x => `<tr>${tick ? `<td><input type="checkbox" data-i="${out.indexOf(x)}" aria-label="Import this row"${x.kind === 'change' ? ' checked' : ''}></td>` : ''}${cols.map(c => `<td class="${c.money ? 'num' : c.date ? 'nowrap' : ''}">${cell(c.k, x.r[c.k])}</td>`).join('')}${last ? `<td>${note(x)}</td>` : ''}</tr>`).join('')}</tbody></table></div>`;
   const add = of('new'), chg = of('change'), same = of('same'), dup = out.filter(x => x.kind === 'saved' || x.kind === 'twin');
-  const html = `${fresh ? '' : '<div class="notice bad">The Google Sheet could not be reached, so the file was compared only with the copy in this browser. Entries added recently from another computer may be missed.</div>'}
-    ${missing.length ? `<div class="notice">Columns not found in the file: ${esc(missing.join(', '))}.</div>` : ''}
+  const html = `${missing.length ? `<div class="notice">Columns not found in the file: ${esc(missing.join(', '))}.</div>` : ''}
     <dl class="kv"><dt>New, will be added</dt><dd>${n(add.length)}${sum(add)}</dd><dt>Already saved, will be skipped</dt><dd>${n(same.length + dup.filter(x => x.kind === 'saved').length)}</dd>
     ${dup.some(x => x.kind === 'twin') ? `<dt>Repeated inside the file, will be skipped</dt><dd>${n(dup.filter(x => x.kind === 'twin').length)}</dd>` : ''}${chg.length ? `<dt>Same ID, different details</dt><dd>${n(chg.length)}</dd>` : ''}</dl>
     ${chg.length ? `<h4>Changes to saved entries</h4><p class="hint">These IDs are already saved with different details. Untick a row to keep the saved entry as it is.</p>${table(chg, 'What changes', x => `<b>ID ${esc(x.old.id)}</b><br>` + x.diff.map(f => `${esc(f.label || f.h)}: ${cell(f.k, x.old[f.k])} → ${cell(f.k, x.r[f.k])}`).join('<br>'), true)}` : ''}
@@ -1395,7 +1419,7 @@ function reviewImport(plan, fresh) {
   const picked = bg => [...add, ...$$('[data-i]', bg).filter(c => c.checked).map(c => out[+c.dataset.i])];
   const bg = modal(`Check before importing ${MODS[t].nav}`, html, [{ label: 'Cancel' }, { label: 'Import', cls: 'primary', onClick: b => {
     /* the sheet was reloaded while this was open: compare again */
-    if (DB[t] !== plan.base) { toast('The records were just updated from Google Sheets. Please check again.', true); reviewImport(planImport(t, plan.rows), true); return; }
+    if (DB[t] !== plan.base) { toast('The records were just updated from Google Sheets. Please check again.', true); reviewImport(planImport(t, plan.rows)); return; }
     const pick = picked(b), res = commitImport(plan, pick); saveDB();
     enqueue(res.recs.map(r => opUpsert(t, r)));
     render(); toast(`Imported: ${res.added} added, ${res.updated} updated, ${out.length - pick.length} skipped. Sending to Google Sheets…`);
@@ -1628,7 +1652,7 @@ async function autoPull(force) {
   if (!(await flushQueue())) return;            /* never overwrite local changes that haven't reached the sheet */
   SYNC.busy = true; setSync('busy');
   try {
-    const j = await callSheets(c.url + (c.url.includes('?') ? '&' : '?') + 'action=pull&token=' + encodeURIComponent(c.token || '') + '&session=' + encodeURIComponent(AUTH.session));
+    const j = await callSheets(c.url + (c.url.includes('?') ? '&' : '?') + 'action=pull&token=' + encodeURIComponent(c.token || '') + '&session=' + encodeURIComponent(AUTH.session), { signal: AbortSignal.timeout(120000) });
     if (queue().length) { SYNC.busy = false; return; }
     ['activities', 'revenueItems', 'apo', 'expenditure', 'receipts', 'cheques'].forEach(t => { if (j.data[t] && j.data[t].length) importInto(t, j.data[t], 'replace'); });
     /* Estimates may be empty (header row only): the sheet is the source of truth */
