@@ -15,6 +15,7 @@ Live site: https://atrdbms.github.io/tcf-atr/
 - **Admin**: user name and password are set in `Code.gs` (`ADMIN_USER`, `ADMIN_PASSWORD`). Admin creates the other logins on the **Users & logins** page.
 - **Technical (records verify)**: add, edit and delete records. Cannot create users.
 - **Data entry**: add and edit records only.
+- **Deleting a record takes two steps**: first a screen with the record's details, then the password of the signed-in user. The Apps Script checks the password (its `login` action), so a record cannot be deleted while the script can't be reached.
 - Sign-in is checked by the Apps Script, which also refuses deletes from Data entry logins. Users are kept in the script's properties, not in a sheet. A sign-in lasts 7 days.
 - There is no separate site password. The page holds no records: data loads from the sheets only after a valid sign-in, and signing out removes the copy from the browser.
 - The Summary page shows totals, component utilisation, a division summary and monthly charts.
