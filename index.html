@@ -721,7 +721,7 @@ function planImport(t, rows, fix, links = new Map()) {
   /* fix: names corrected on the check screen, typed name -> right name */
   const nc = nameChecker();
   if (fix) recs.forEach(r => ['component', 'activity'].forEach(f => { const k = nameKey(f, r, nc); if (fix.has(k)) r[f] = fix.get(k); }));
-  const noId = new Set(recs.filter(r => r.id === null || isNaN(r.id)));
+  const noId = new Set(recs.filter(r => r.id === null || isNaN(r.id))), typed = recs.map(r => ({ ...r }));   /* typed: as in the file, before links are filled in */
   const why = t === 'expenditure' ? linkVouchers(recs, links) : null;   /* before relink, which looks for an APO work only when there is no estimate */
   relink(t, recs);
   const cur = DB[t], byId = new Map(cur.map(r => [+r.id, r])), used = new Set(), seen = new Set();
@@ -729,7 +729,7 @@ function planImport(t, rows, fix, links = new Map()) {
   const named = COMP_TABLES.includes(t) && nc.comps.length > 0, hasAct = FIELDS[t].some(f => f.k === 'activity');
   const canon = r => { const c = nc.canon(r); return hasAct ? c : { ...c, activity: r.activity }; };
   const keyOf = r => impKey(t, named ? canon(r) : r);
-  const out = recs.map(r => ({ r, key: keyOf(r), old: null, kind: '' }));
+  const out = recs.map((r, i) => ({ r, typed: typed[i], key: keyOf(r), old: null, kind: '' }));
   /* 1. rows whose ID is already saved */
   out.forEach(x => {
     if (noId.has(x.r)) return;
@@ -737,7 +737,7 @@ function planImport(t, rows, fix, links = new Map()) {
     seen.add(+x.r.id);
     const old = byId.get(+x.r.id); if (!old) return;
     x.diff = FIELDS[t].filter(f => f.k !== 'id' && has.includes(f.k) && impNorm(t, f.k, x.r[f.k]) !== impNorm(t, f.k, old[f.k]) && !(named && (f.k === 'component' || f.k === 'activity') && canon(x.r)[f.k] === old[f.k]));
-    x.old = old; x.kind = x.diff.length ? 'change' : 'same';
+    x.own = x.old = old; x.kind = x.diff.length ? 'change' : 'same';
     if (x.kind === 'same' || keyOf(old) === x.key) used.add(old);
   });
   /* 2. the rest by their details, one saved entry for one CSV row */
@@ -755,24 +755,21 @@ function planImport(t, rows, fix, links = new Map()) {
 }
 /* A saved entry with the changes of its CSV row; columns that are not in the CSV keep their saved value */
 function mergeRow(plan, x) {
+  if (x.next) return x.next;   /* worked out by planEdits */
   const r = { ...x.old };
   FIELDS[plan.t].forEach(f => { const v = x.r[f.k]; if (f.k !== 'id' && (plan.has.includes(f.k) || (v !== '' && v !== null && v !== undefined && v !== false))) r[f.k] = v; });
   return r;
 }
 function commitImport(plan, pick) {
   const { t, noId } = plan, ids = new Set(DB[t].map(r => +r.id)), recs = [];
-  let next = Math.max(nextId(t, START_ID[t]), ...plan.out.filter(x => !noId.has(x.r)).map(x => num(x.r.id) + 1)), added = 0, updated = 0;
+  let next = Math.max(nextId(t, START_ID[t]), ...plan.out.filter(x => !noId.has(x.r)).map(x => num(x.r.id) + 1)), added = 0;
   pick.forEach(x => {
-    if (x.kind === 'change') {
-      const r = mergeRow(plan, x);
-      DB[t][DB[t].findIndex(o => +o.id === +r.id)] = r; recs.push(r); updated++; return;
-    }
     if (noId.has(x.r) || ids.has(+x.r.id)) x.r.id = next++;
     if (t === 'estimates' && !x.r.apoStatus) x.r.apoStatus = CFG.apoIn;
     ids.add(+x.r.id); DB[t].push(x.r); recs.push(x.r); added++;
   });
-  if (t === 'estimates') groupEstimates(pick.filter(x => x.kind !== 'change').map(x => x.r));
-  return { added, updated, recs };
+  if (t === 'estimates') groupEstimates(pick.map(x => x.r));
+  return { added, recs };
 }
 
 /* Imported rows with the same estimate name and SO No (in one division and year) are the items of work of one estimate */
@@ -1893,58 +1890,225 @@ async function freshPull(stopped) {
   return SYNC.err || 'The Google Sheet did not answer.';
 }
 /* Nothing can be imported until the file has been compared with the latest sheet data */
-function checkImport(t, rows) {
+function checkImport(t, rows, mode) {
   let stop = false;
   const bg = modal(`Import ${MODS[t].nav} from CSV`, '<p>Checking the file against the latest Google Sheet data. This can take up to a minute…</p>', [{ label: 'Cancel', onClick: () => { stop = true; } }], 'sm');
   freshPull(() => stop || !bg.isConnected).then(why => {
     if (stop || !bg.isConnected) return;
     bg.remove();
     if (why) {
-      modal('Could not check for duplicates', `<div class="notice bad">The latest Google Sheet data could not be loaded, so nothing was imported.</div><p>Reason: ${esc(why)}</p>`, [{ label: 'Close' }, { label: 'Try again', cls: 'primary', onClick: () => checkImport(t, rows) }], 'sm');
+      modal('Could not check for duplicates', `<div class="notice bad">The latest Google Sheet data could not be loaded, so nothing was imported.</div><p>Reason: ${esc(why)}</p>`, [{ label: 'Close' }, { label: 'Try again', cls: 'primary', onClick: () => checkImport(t, rows, mode) }], 'sm');
       return;
     }
-    render(); reviewImport(planImport(t, rows));
+    render(); (mode === 'edit' ? reviewEdits : reviewImport)(planImport(t, rows));
   }).catch(e => { bg.remove(); toast('Import failed: ' + e.message, true); });
 }
 function moduleImport(t) {
   const html = `<p>Import a CSV file downloaded from the Google Sheet (<i>File → Download → Comma-separated values</i>) or exported from this site. Columns are matched by their header names (${FIELDS[t].filter(f => !['hidden', 'ro'].includes(f.t)).map(f => esc(f.h)).join(', ')}).</p>
-    <div class="notice info">Entries that are already saved are not added again, even if you import the same file more than once. A row with the ID of a saved entry can update that entry. Importing never deletes a record. You will see what is new or changed before anything is saved.</div>
+    <div class="notice info">Entries that are already saved are not added again, even if you import the same file more than once. Importing never deletes a record. You will see what is new or changed before anything is saved.</div>
     ${IMP_NEED[t] ? `<div class="notice">Every row needs the columns ${IMP_NEED[t].cols.map(c => `<b>${c[1]}</b>`).join(', ')}, otherwise the file is not imported.</div>` : ''}
     ${t === 'estimates' ? '<div class="notice">Rows with the same estimate name and SO No become the items of work of one estimate.</div>' : ''}
     ${t === 'expenditure' ? '<div class="notice">Each voucher is matched to its estimate by the columns <b>Name of the work</b> (the estimate name), <b>SO No</b> and <b>Item of work</b>. A voucher above the balance of the item of work or of the estimate is not imported.</div>' : ''}
-    <div class="form"><div class="f full"><label>CSV file</label><input type="file" accept=".csv,text/csv" id="imp_file"></div></div>`;
+    <div class="form"><div class="f full"><label>CSV file</label><input type="file" accept=".csv,text/csv" id="imp_file"></div>
+    <div class="f full"><label for="imp_mode">How to import</label><select id="imp_mode"><option value="add">Add new entries (saved entries are not changed)</option><option value="edit">Change saved entries that I edited in the exported CSV (asks for your password)</option></select>
+    <span class="help">To change saved entries: press Export CSV, edit the rows in Excel without changing the ID column, save as CSV, and import that file with the second choice.</span></div></div>`;
   modal(`Import ${MODS[t].nav} from CSV`, html, [{ label: 'Cancel' }, { label: 'Import', cls: 'primary', onClick: bg => {
     const file = $('#imp_file', bg).files[0]; if (!file) { toast('Choose a CSV file.', true); return false; }
+    const mode = $('#imp_mode', bg).value;
     file.text().then(txt => {
       try {
-        checkImport(t, parseCSV(txt));
+        checkImport(t, parseCSV(txt), mode);
       }
       catch (e) { toast('Import failed: ' + e.message, true); }
     });
   } }]);
 }
+/* A file with rows that lack something needed is refused as a whole */
+function refuseFile(plan) {
+  const wrong = badRows(plan), need = IMP_NEED[plan.t];
+  if (!wrong.length) return false;
+  modal('Not correct entry', `<div class="notice bad"><b>Not correct entry, please import correct ${need.word}.</b> Nothing was imported.</div>
+    <p>Every row needs: ${need.cols.map(([l, h]) => `${l} (column <b>${h}</b>)`).join(', ')}. ${nf0.format(wrong.length)} of ${nf0.format(plan.out.length)} row${plan.out.length > 1 ? 's' : ''} in this file ${wrong.length > 1 ? 'do' : 'does'} not have all of them:</p>
+    <div class="table-wrap" style="max-height:260px"><table class="data"><thead><tr><th class="nosort">Entry in the file</th><th class="nosort">Division, range</th><th class="nosort">Missing</th></tr></thead><tbody>${wrong.slice(0, 200).map(w => `<tr><td>${w.row}</td><td>${esc([w.r.division, w.r.range].filter(Boolean).join(', ')) || '—'}</td><td class="neg">${w.miss.join(', ')}</td></tr>`).join('')}</tbody></table></div>`, [{ label: 'OK', cls: 'primary' }]);
+  return true;
+}
+/* ---------- Changing saved entries with an edited CSV: found by ID, only the edited columns change ---------- */
+const DATE_K = { expenditure: 'voucherDate', receipts: 'date', cheques: 'date', estimates: 'date' };
+const EST_SHARED = ['date', 'year', 'division', 'range', 'apoStatus', 'component', 'name', 'soNo'];   /* the same in every row of one estimate */
+/* The rows whose ID is saved with other details. next: the entry as it would be saved; ch: the columns that change; err: why it can't be saved */
+function planEdits(plan) {
+  const { t } = plan, m = MODS[t], groups = t === 'expenditure' ? new Map(estGroups().map(g => [+g.id, g])) : null, list = [];
+  plan.out.forEach(x => {
+    if (!x.own) return;
+    const old = x.own, r = x.r, next = { ...old };
+    /* leave out what the file did not change: links filled in by the site, not by the user */
+    const diff = x.diff.filter(f => impNorm(t, f.k, x.typed[f.k]) !== impNorm(t, f.k, old[f.k]));
+    if (!diff.length) return;
+    const has = k => diff.some(f => f.k === k);
+    let err = '';
+    diff.forEach(f => { next[f.k] = r[f.k]; });
+    /* year and month follow the date, as in the entry form */
+    const dk = DATE_K[t];
+    if (dk && next[dk] && (has(dk) || t === 'receipts' || t === 'estimates')) {
+      if (t !== 'expenditure') next.year = fyOf(next[dk]);
+      if (t !== 'estimates' && (t === 'receipts' || !has('month'))) next.month = monthOf(next[dk]);
+    }
+    if (t === 'receipts') {
+      if (!has('revenueItemId') && (has('activity') || has('division') || has('range'))) {
+        const hit = DB.revenueItems.filter(i => ['activity', 'division', 'range'].every(k => low(i[k]) === low(next[k])));
+        if (hit.length === 1) next.revenueItemId = +hit[0].id; else err = `“${next.activity}” in ${next.division} / ${next.range} is not in the Revenue Items master list`;
+      }
+      const it = revById(next.revenueItemId); if (it && !err) ['division', 'range', 'activity'].forEach(k => { next[k] = it[k]; });
+    }
+    if (t === 'expenditure') {
+      const es = groups.get(+next.estimateId), moved = es && +old.estimateId !== +es.id;
+      if (next.estimateId && !es) err = `Estimate ID ${next.estimateId} is not in Estimates`;
+      else if (moved) {
+        const it = itemById(es, has('itemId') ? next.itemId : null) || (has('item') ? matchItem(es, next.item) : es.rows.length === 1 ? es.rows[0] : null);
+        if (!isSanctioned(es)) err = 'This estimate has no sanction order (SO No) yet';
+        else if (!it) err = 'Enter an item of work of the new estimate';
+        setLink(next, es, it); next.component = es.component; next.activity = ''; next.work = es.name; if (!has('soNo')) next.soNo = es.soNo;
+      } else if (es) {
+        const it = has('itemId') ? itemById(es, next.itemId) : has('item') ? matchItem(es, next.item) : null;
+        if ((has('itemId') || has('item')) && !it) err = `The estimate has no item of work “${has('item') ? next.item : next.itemId}”`;
+        else if (it) setLink(next, es, it);
+        if (['component', 'work', 'activity'].some(k => has(k) && compLetters(next[k]) !== compLetters(k === 'work' ? es.name : k === 'component' ? es.component : ''))) err = 'The name of the work and component come from the estimate. Change them in Estimates';
+      }
+      if (es && has('soNo') && !err) { const a = soOf({ soNo: next.soNo }), b = soOf(es); if (low(next.soNo) !== low(es.soNo) && !(a && b && soSame(a, b))) err = `The SO No of this estimate is ${es.soNo}`; }
+      if (!es && !err) {
+        if (next.apoId && !apoById(next.apoId)) err = `APO ID ${next.apoId} is not in APO`;
+        else if (expLinked(old) && !next.apoId) err = 'The link to the estimate or APO work can’t be removed';
+        else if (has('component') && !DB.activities.some(a => a.component === next.component)) err = `Component “${next.component}” is not in the Activities master list`;
+        else if (has('activity') && !DB.activities.some(a => a.component === next.component && a.activity === next.activity)) err = `Activity “${next.activity}” is not under this component in the Activities master list`;
+      }
+    }
+    const ch = FIELDS[t].filter(f => f.k !== 'id' && impNorm(t, f.k, next[f.k]) !== impNorm(t, f.k, old[f.k]));
+    if (!ch.length && !err) { err = 'Year and month are filled from the date, and division and range from the revenue item. Change those instead'; diff.forEach(f => ch.push(f)); }
+    if (!err) err = editError(t, next, ch);
+    if (!err && !m.softValidate && t !== 'expenditure') err = m.validate?.(next) || '';
+    const d = dk && ch.some(f => f.k === dk) && /^(\d{4})-(\d{2})-(\d{2})$/.exec(next[dk]);
+    const notes = []; if (d && d[2] !== d[3] && `${d[1]}-${d[3]}-${d[2]}` === old[dk]) notes.push('Day and month have changed places. Check the date');
+    if (!err && m.softValidate && ch.some(f => f.k === 'chequeNo')) { const w = m.validate(next); if (w) notes.push(w); }
+    list.push({ kind: 'change', r, old, next, ch, err, notes });
+  });
+  return list;
+}
+/* The checks of the entry form, for the columns that change */
+function editError(t, r, ch) {
+  for (const f of ch) {
+    const v = r[f.k], blank = v === '' || v === null || v === undefined, name = f.label || f.h;
+    if (blank && isReq(f, r)) return `${name} can't be empty`;
+    if (f.t === 'money' && num(v) < 0) return `${name} must be zero or more`;
+    if (f.k === 'ref') return `${f.h} can't be changed`;
+    if (blank) continue;
+    if (f.k === 'year' && !/^\d{4}-\d{2}$/.test(v)) return `Financial year “${v}” is not correct. Write it like 2026-27`;
+    if (f.k === 'month' && !CFG.months.includes(v)) return `Month “${v}” is not correct`;
+    if (f.k === 'division' && !(t === 'cheques' ? chequeDivs() : divisions()).includes(v)) return `Division “${v}” is not in the list`;
+    if (f.k === 'mode' && !CFG.modes.includes(v)) return `Mode of payment “${v}” is not in the list`;
+  }
+  if (FIELDS[t].some(f => f.k === 'range') && ch.some(f => f.k === 'range' || f.k === 'division') && !rangesOf(r.division).includes(r.range)) return `Range “${r.range}” is not in ${r.division} division`;
+  return '';
+}
+/* Checks that depend on which rows are ticked. Returns row -> why it can't be saved */
+function checkEdits(plan, rows) {
+  const { t } = plan, bad = new Map();
+  if (t === 'expenditure') {
+    checkVouchers(plan, rows, new Set()).forEach((b, x) => bad.set(x, b.over ? `${EXCESS}. ${b.over.short}` : b.why));
+    /* older entries: against the APO work */
+    const sp = new Map(spentMap()), add = (r, k) => { if (r.apoId) sp.set(+r.apoId, (sp.get(+r.apoId) || 0) + k * num(r.fin)); };
+    rows.forEach(x => {
+      if (bad.has(x)) return;
+      add(x.old, -1);
+      const a = !x.next.estimateId && apoById(x.next.apoId), over = a ? (sp.get(+a.id) || 0) + num(x.next.fin) - num(a.fin) : 0;
+      if (over > 0.004 && !(+x.old.apoId === +a.id && num(x.next.fin) <= num(x.old.fin))) { bad.set(x, `${EXCESS}. APO work exceeded by ${inr(over)}`); add(x.old, 1); } else add(x.next, 1);
+    });
+  }
+  if (t === 'estimates') {
+    const same = (rs, k) => rs.every(r => impNorm(t, k, r[k]) === impNorm(t, k, rs[0][k]));
+    for (let again = true; again;) {   /* leaving one row out can make the other rows of its estimate differ */
+      again = false;
+      const now = new Map(rows.filter(x => !bad.has(x)).map(x => [x.old, x.next])), g = new Map(DB.estimates.map(e => [refOf(e), []]));
+      DB.estimates.forEach(e => g.get(refOf(e)).push(e));
+      rows.forEach(x => {
+        if (bad.has(x)) return;
+        const rs = g.get(refOf(x.old)), k = rs.length > 1 && x.ch.map(f => f.k).find(k => EST_SHARED.includes(k) && !same(rs.map(e => now.get(e) || e), k));
+        if (k) { const f = FIELDS[t].find(y => y.k === k); bad.set(x, `${f.label || f.h} must be the same in all ${rs.length} rows (items of work) of this estimate`); again = true; }
+      });
+    }
+  }
+  if (t === 'activities') {
+    const key = r => low(r.component) + '|' + low(r.activity), now = new Map(rows.map(x => [x.old, x.next])), n = new Map();
+    DB.activities.forEach(a => { const k = key(now.get(a) || a); n.set(k, (n.get(k) || 0) + 1); });
+    rows.forEach(x => { if (n.get(key(x.next)) > 1) bad.set(x, 'This activity already exists under that component'); });
+  }
+  return bad;
+}
+/* Things to look at that do not stop the change, as in the entry forms */
+function editNotes(t, rows) {
+  const out = [], now = new Map(rows.map(x => [x.old, x.next])), all = DB[t].map(r => now.get(r) || r);
+  if (t === 'estimates') {
+    const seen = new Set();
+    rows.forEach(({ next: r, ch }) => {
+      const k = [r.year, r.division, r.component].join('|'); if (seen.has(k) || isOutApo(r) || !ch.some(f => ['fin', 'year', 'date', 'division', 'component', 'apoStatus'].includes(f.k))) return; seen.add(k);
+      const tot = all.reduce((s, e) => s + (e.year === r.year && e.division === r.division && e.component === r.component && !isOutApo(e) ? num(e.fin) : 0), 0), ap = apoCompAmount(r.year, r.division, r.component);
+      if (tot - ap > 0.004) out.push(`Component exceeded: the estimates for “${r.component}” in ${r.division} division (${r.year}) go above the APO by ${inr(tot - ap)}.`);
+    });
+    estGroups(all).forEach(g => { const sp = rows.some(x => refOf(x.old) === +g.id && x.ch.some(f => f.k === 'fin')) ? estSpent(g.id) : 0; if (sp - num(g.fin) > 0.004) out.push(`Estimate ${g.id} would be ${inr(sp - num(g.fin))} below the amount already spent on it.`); });
+  }
+  if (t === 'apo') rows.forEach(({ next: r, ch }) => { const sp = ch.some(f => f.k === 'fin') ? spentMap().get(+r.id) || 0 : 0; if (sp - num(r.fin) > 0.004) out.push(`APO ${r.id} would be ${inr(sp - num(r.fin))} below the amount already spent on it.`); });
+  return out;
+}
+/* Step 1: the changed entries only, with old and new values. Step 2: the password. */
+function reviewEdits(plan) {
+  if (refuseFile(plan)) return;
+  const { t, out } = plan, n = nf0.format, nav = esc(MODS[t].nav), all = planEdits(plan), list = all.slice(0, 500);
+  const fresh = out.filter(x => !x.own).length, s = (k, a = 'entry', b = 'entries') => `${n(k)} ${k === 1 ? a : b}`;
+  const val = (f, v) => f.t === 'money' && v !== '' && v !== null && v !== undefined ? inr(v) : f.t === 'date' ? fmtDate(v) || '—' : f.t === 'bool' ? (v ? 'Yes' : 'No') : esc(v ?? '') || '—';
+  const about = r => [r.voucherNo && `Voucher ${r.voucherNo}`, r.receiptNo && `Receipt ${r.receiptNo}`, r.chequeNo && `Cheque ${r.chequeNo}`, r.work || r.name || r.activity, r.item, r.division, r.year].filter(Boolean).map(esc).join(' · ');
+  const left = fresh ? `<div class="notice">${s(fresh, 'row has', 'rows have')} an ID that is not saved, no ID, or an ID that is repeated in the file. ${fresh === 1 ? 'It is' : 'They are'} left out here. To add new entries, import the file with the first choice.</div>` : '';
+  if (!all.length) { modal('No changed entries', `<p>No saved ${nav} entry was found with details that differ from this file, so there is nothing to change.</p>${left}`, null, 'sm'); return; }
+  const bg = modal(`Change saved ${MODS[t].nav} entries? Step 1 of 2`, `<p>Only the entries that differ from the file are shown. Only the ticked ones are changed; every other record stays as it is.</p>
+    <div class="notice info">If someone changed an entry on the site after you exported the file, the file still has the older value and the entry is listed here too. Untick it to keep the saved one.</div>${left}
+    ${all.length > list.length ? `<div class="notice">First ${n(list.length)} of ${n(all.length)} changed entries shown. Save these, then import the file again for the rest.</div>` : ''}<div data-enotes></div>
+    <div class="table-wrap" style="max-height:52vh"><table class="data"><thead><tr><th class="nosort"></th><th class="nosort">ID</th><th class="nosort">Saved entry</th><th class="nosort">What changes</th><th class="nosort">Check</th></tr></thead><tbody>${list.map((x, i) => `<tr><td><input type="checkbox" data-e="${i}" aria-label="Change entry ${esc(x.old.id)}"${x.err ? ' disabled' : ' checked'}></td><td>${esc(x.old.id)}</td><td class="mid">${about(x.old)}</td>
+      <td>${x.ch.map(f => `<div><b>${esc(f.label || f.h)}:</b> <s>${val(f, x.old[f.k])}</s> → ${val(f, x.next[f.k])}</div>`).join('') || '—'}</td><td class="mid" data-est="${i}"></td></tr>`).join('')}</tbody></table></div>`,
+    [{ label: 'Cancel' }, { label: 'Continue', cls: 'danger', onClick: () => {
+      const rows = good();
+      askPassword(`Change saved ${MODS[t].nav} entries? Step 2 of 2`, `To change <b>${n(rows.length)}</b> saved ${nav} ${rows.length === 1 ? 'entry' : 'entries'}`, 'Save changes', 'nothing was changed', () => {
+        /* the sheet was reloaded meanwhile: compare again */
+        if (DB[t] !== plan.base) { toast('The records were just updated from Google Sheets. Please check again.', true); reviewEdits(planImport(t, plan.rows)); return; }
+        const ops = [];
+        rows.forEach(({ old, next }) => { (MODS[t].onRename?.(old, next) || []).forEach(([tt, rr]) => ops.push(opUpsert(tt, rr))); DB[t][DB[t].indexOf(old)] = next; ops.push(opUpsert(t, next)); });
+        saveDB(); enqueue(ops); render(); toast(`${s(rows.length)} changed. Sending to Google Sheets…`);
+      });
+    } }], 'wide');
+  const ticked = () => $$('[data-e]', bg).filter(c => c.checked).map(c => list[+c.dataset.e]);
+  const good = () => { const tk = ticked(), bad = checkEdits(plan, tk); return tk.filter(x => !bad.has(x)); };
+  const btn = $('footer .danger', bg);
+  const upd = () => {
+    const tk = ticked(), bad = checkEdits(plan, tk), ok = tk.filter(x => !bad.has(x));
+    list.forEach((x, i) => { const why = x.err || bad.get(x); $(`[data-est="${i}"]`, bg).innerHTML = (why ? `<span class="neg">${esc(why)}. Not changed.</span>` : tk.includes(x) ? '<span class="badge ok">Correct</span>' : '<span class="badge">Not changed</span>') + x.notes.map(w => `<div class="help">${esc(w)}</div>`).join(''); });
+    $('[data-enotes]', bg).innerHTML = editNotes(t, ok).slice(0, 10).map(w => `<div class="notice bad">${esc(w)}</div>`).join('');
+    btn.disabled = !ok.length; btn.textContent = ok.length ? `Continue with ${s(ok.length, 'change', 'changes')}` : 'Nothing to change';
+  };
+  bg.addEventListener('change', upd); upd();
+}
 /* Shows what the CSV would add, change and skip. Nothing is saved until Import is pressed here. */
 function reviewImport(plan) {
-  const wrong = badRows(plan), need = IMP_NEED[plan.t];
-  if (wrong.length) {
-    modal('Not correct entry', `<div class="notice bad"><b>Not correct entry, please import correct ${need.word}.</b> Nothing was imported.</div>
-      <p>Every row needs: ${need.cols.map(([l, h]) => `${l} (column <b>${h}</b>)`).join(', ')}. ${nf0.format(wrong.length)} of ${nf0.format(plan.out.length)} row${plan.out.length > 1 ? 's' : ''} in this file ${wrong.length > 1 ? 'do' : 'does'} not have all of them:</p>
-      <div class="table-wrap" style="max-height:260px"><table class="data"><thead><tr><th class="nosort">Entry in the file</th><th class="nosort">Division, range</th><th class="nosort">Missing</th></tr></thead><tbody>${wrong.slice(0, 200).map(w => `<tr><td>${w.row}</td><td>${esc([w.r.division, w.r.range].filter(Boolean).join(', ')) || '—'}</td><td class="neg">${w.miss.join(', ')}</td></tr>`).join('')}</tbody></table></div>`, [{ label: 'OK', cls: 'primary' }]);
-    return;
-  }
+  if (refuseFile(plan)) return;
   const { t, out } = plan, missing = plan.missing.filter(h => !/^id/i.test(h)), of = k => out.filter(x => x.kind === k), n = nf0.format;
   const money = FIELDS[t].find(f => f.k === 'fin' || f.k === 'amount'), sum = a => money ? ` (${inr(a.reduce((s, x) => s + num(x.r[money.k]), 0))})` : '';
   const cols = MODS[t].cols.filter(c => !c.k.startsWith('_') && !['id', 'year', 'month', 'apoId', 'item'].includes(c.k) && FIELDS[t].some(f => f.k === c.k)).filter((c, i) => i < 7 || (money && c.k === money.k));
   const cell = (k, v) => { const f = FIELDS[t].find(y => y.k === k); return f.t === 'money' ? inr(v) : f.t === 'date' ? fmtDate(v) : f.t === 'bool' ? (v ? 'Yes' : 'No') : esc(v ?? '') || '—'; };
-  const table = (list, last, note, tick) => `<div class="table-wrap" style="max-height:260px"><table class="data"><thead><tr>${tick ? '<th class="nosort"></th>' : ''}${cols.map(c => `<th class="nosort${c.money ? ' num' : ''}">${esc(c.h)}</th>`).join('')}${last ? `<th class="nosort">${last}</th>` : ''}</tr></thead><tbody>${list.map(x => `<tr>${tick ? `<td><input type="checkbox" data-i="${out.indexOf(x)}" aria-label="Import this row"${x.kind === 'change' ? ' checked' : ''}></td>` : ''}${cols.map(c => `<td class="${c.money ? 'num' : c.date ? 'nowrap' : ''}">${cell(c.k, x.r[c.k])}</td>`).join('')}${last ? `<td>${note(x)}</td>` : ''}</tr>`).join('')}</tbody></table></div>`;
-  const add = of('new'), chg = of('change'), same = of('same'), dup = out.filter(x => x.kind === 'saved' || x.kind === 'twin');
+  const table = (list, last, note, tick) => `<div class="table-wrap" style="max-height:260px"><table class="data"><thead><tr>${tick ? '<th class="nosort"></th>' : ''}${cols.map(c => `<th class="nosort${c.money ? ' num' : ''}">${esc(c.h)}</th>`).join('')}${last ? `<th class="nosort">${last}</th>` : ''}</tr></thead><tbody>${list.map(x => `<tr>${tick ? `<td><input type="checkbox" data-i="${out.indexOf(x)}" aria-label="Import this row"></td>` : ''}${cols.map(c => `<td class="${c.money ? 'num' : c.date ? 'nowrap' : ''}">${cell(c.k, x.r[c.k])}</td>`).join('')}${last ? `<td>${note(x)}</td>` : ''}</tr>`).join('')}</tbody></table></div>`;
+  const add = of('new'), edited = of('change'), same = of('same'), dup = out.filter(x => x.kind === 'saved' || x.kind === 'twin');
   /* Expenditure: every voucher is checked against its estimate and item of work, and an excess one is never imported */
   const vch = t === 'expenditure', groups = vch ? estGroups() : [], grpOf = id => groups.find(g => +g.id === +id) || null, vst = x => vch ? `<div class="neg" data-vst="${out.indexOf(x)}"></div>` : '';
   const itemOpts = x => { const es = grpOf(x.r.estimateId); return `<option value="">${es ? 'Choose the item of work…' : 'Choose the estimate first'}</option>${es ? es.rows.map((it, i) => opt(it.id, x.r.itemId, `${i + 1}. ${it.item} (${inr(it.fin)})`)).join('') : ''}`; };
   const estOpts = x => { const y = x.r.year || fyOf(x.r.voucherDate); return `<option value="">Choose the estimate…</option>${groups.filter(e => isSanctioned(e) && (!y || e.year === y) && (!x.r.division || e.division === x.r.division)).map(e => opt(e.id, x.r.estimateId, `${e.soNo} · ${e.name}`)).join('')}`; };
   const voucherTable = () => {
     if (!add.length) return '';
-    const start = checkVouchers(plan, [...chg, ...add], new Set()), rank = x => !start.has(x) ? 2 : start.get(x).over ? 0 : 1, list = add.slice().sort((a, b) => rank(a) - rank(b) || out.indexOf(a) - out.indexOf(b));
+    const start = checkVouchers(plan, add, new Set()), rank = x => !start.has(x) ? 2 : start.get(x).over ? 0 : 1, list = add.slice().sort((a, b) => rank(a) - rank(b) || out.indexOf(a) - out.indexOf(b));
     return `<h4>New vouchers, checked against the estimate and item of work</h4><div class="table-wrap" style="max-height:420px"><table class="data vimp"><thead><tr><th class="nosort">Voucher No</th><th class="nosort">As in the file</th><th class="nosort">Estimate and item of work</th><th class="nosort num">Amount (Fin)</th><th class="nosort">Check</th></tr></thead><tbody>${list.slice(0, 500).map(x => {
       const i = out.indexOf(x), es = grpOf(x.r.estimateId), it = itemById(es, x.r.itemId), y = plan.why.has(i) || plan.links.has(i);
       return `<tr><td>${esc(x.r.voucherNo) || '—'}</td><td>${esc(x.r.work || x.r.activity) || '—'}<div class="help">SO No ${esc(x.r.soNo) || '—'} · ${esc([x.r.division, x.r.range].filter(Boolean).join(', '))}</div></td>
@@ -1953,24 +2117,25 @@ function reviewImport(plan) {
       ${add.length > 500 ? `<p class="hint">First 500 of ${n(add.length)} shown.</p>` : ''}${plan.why.size > 1 ? '<p><button type="button" class="btn small" data-vall>Tick “Import without an estimate” for all that have none</button></p>' : ''}`;
   };
   /* rows that would be saved (or can be ticked) with a name that is not in the master list */
-  const iss = nameIssues(t, out.filter(x => x.kind !== 'same').map(x => x.r)), nIss = nIssueRecs(iss);
+  const iss = nameIssues(t, out.filter(x => x.kind !== 'same' && x.kind !== 'change').map(x => x.r)), nIss = nIssueRecs(iss);
   const html = `${iss.length ? `<div class="notice bad"><b>${n(nIss)} row${nIss > 1 ? 's have' : ' has'} a component or activity name that is not in the Activities master list.</b> Check the right names below and press <b>Correct these names</b>, or correct the file and import it again.</div>${nameIssueTable(iss)}<p style="margin:10px 0 16px"><button class="btn primary" data-compfix>Correct these names</button></p>` : ''}${missing.length ? `<div class="notice">Columns not found in the file: ${esc(missing.join(', '))}.</div>` : ''}
     <dl class="kv"><dt>New, will be added</dt><dd data-addn>${n(add.length)}${sum(add)}</dd>${vch ? '<dt class="neg" data-exn hidden>Excess expenditure, will not be added</dt><dd class="neg" data-exn hidden></dd><dt data-uln hidden>No estimate or item of work, will not be added</dt><dd data-uln hidden></dd>' : ''}<dt>Already saved, will be skipped</dt><dd>${n(same.length + dup.filter(x => x.kind === 'saved').length)}</dd>
-    ${dup.some(x => x.kind === 'twin') ? `<dt>Repeated inside the file, will be skipped</dt><dd>${n(dup.filter(x => x.kind === 'twin').length)}</dd>` : ''}${chg.length ? `<dt>Same ID, different details</dt><dd>${n(chg.length)}</dd>` : ''}</dl>
-    ${chg.length ? `<h4>Changes to saved entries</h4><p class="hint">These IDs are already saved with different details. Untick a row to keep the saved entry as it is.</p>${table(chg, 'What changes', x => `<b>ID ${esc(x.old.id)}</b><br>` + x.diff.map(f => `${esc(f.label || f.h)}: ${cell(f.k, x.old[f.k])} → ${cell(f.k, x.r[f.k])}`).join('<br>') + vst(x), true)}` : ''}
+    ${dup.some(x => x.kind === 'twin') ? `<dt>Repeated inside the file, will be skipped</dt><dd>${n(dup.filter(x => x.kind === 'twin').length)}</dd>` : ''}${edited.length ? `<dt>Saved with other details, will not be changed</dt><dd>${n(edited.length)}</dd>` : ''}</dl>
+    ${edited.length ? `<div class="notice">${n(edited.length)} ${edited.length > 1 ? 'rows have' : 'row has'} the ID of a saved entry but other details. To save these changes, <button type="button" class="btn small" data-edits>Check the changed entries</button></div>` : ''}
     ${dup.length ? `<h4>Look like duplicates, not added${sum(dup)}</h4><p class="hint">${t === 'receipts' ? 'Same date, revenue item, amount and receipt no.' : 'Same details.'} If a row is really a separate entry, tick it to add it.</p>${table(dup, 'Same as', x => (x.kind === 'saved' ? `Saved entry ID ${esc(x.old.id)}` : 'Another row in this file') + vst(x), true)}` : ''}
     ${vch ? voucherTable() : add.length ? `<details style="margin-top:14px"><summary>Show the new entries</summary>${table(add.slice(0, 500))}${add.length > 500 ? `<p class="hint">First 500 of ${n(add.length)} shown.</p>` : ''}</details>` : ''}`;
   const ticked = bg => $$('[data-i]', bg).filter(c => c.checked).map(c => out[+c.dataset.i]);
-  /* saved entries that change come first, then the new rows, then the ticked repeats */
-  const vcheck = bg => { const tk = ticked(bg), rows = [...tk.filter(x => x.kind === 'change'), ...add, ...tk.filter(x => x.kind !== 'change')], forced = new Set([...$$('[data-vforce]', bg).filter(c => c.checked).map(c => out[+c.dataset.vforce]), ...tk]); return { rows, bad: checkVouchers(plan, rows, forced) }; };
+  /* the new rows come first, then the ticked repeats */
+  const vcheck = bg => { const tk = ticked(bg), rows = [...add, ...tk], forced = new Set([...$$('[data-vforce]', bg).filter(c => c.checked).map(c => out[+c.dataset.vforce]), ...tk]); return { rows, bad: checkVouchers(plan, rows, forced) }; };
   const picked = bg => { if (!vch) return [...add, ...ticked(bg)]; const { rows, bad } = vcheck(bg); return rows.filter(x => !bad.has(x)); };
   const bg = modal(`Check before importing ${MODS[t].nav}`, html, [{ label: 'Cancel' }, { label: 'Import', cls: 'primary', onClick: b => {
     /* the sheet was reloaded while this was open: compare again */
     if (DB[t] !== plan.base) { toast('The records were just updated from Google Sheets. Please check again.', true); reviewImport(planImport(t, plan.rows, plan.fix, plan.links)); return; }
     const pick = picked(b), res = commitImport(plan, pick); saveDB();
     enqueue(res.recs.map(r => opUpsert(t, r)));
-    render(); toast(`Imported: ${res.added} added, ${res.updated} updated, ${out.length - pick.length} skipped. Sending to Google Sheets…`);
+    render(); toast(`Imported: ${res.added} added, ${out.length - pick.length} skipped. Sending to Google Sheets…`);
   } }], 'wide');
+  const ed = $('[data-edits]', bg); if (ed) ed.onclick = () => { $('.x', bg).click(); reviewEdits(planImport(t, plan.rows)); };
   const cf = $('[data-compfix]', bg);
   if (cf) cf.onclick = () => {
     const fix = new Map(plan.fix || []); let k = 0;
