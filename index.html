@@ -213,6 +213,7 @@ footer.site{max-width:1440px;margin:0 auto;padding:0 20px 30px;color:var(--muted
 .sync.ok::before{color:#7fd6a3}.sync.busy::before{color:var(--gold)}.sync.err::before,.sync.pending::before{color:#ff9c8f}.sync.off::before{content:"○ "}
 .who{display:inline-block;margin:6px 0 0 8px;font-size:11.5px;padding:2px 4px 2px 10px;border-radius:999px;background:rgba(255,255,255,.12);color:#e6f1ea}
 .who button{margin-left:6px;font:inherit;font-size:11px;border:0;border-radius:999px;padding:1px 8px;background:rgba(255,255,255,.2);color:#fff;cursor:pointer}
+.who #chgPass{background:var(--gold);color:#1c1c1c;font-weight:700;padding:3px 12px}.who #chgPass:hover,.who #chgPass:focus-visible{background:#fff}
 .login-bg{position:fixed;inset:0;z-index:200;background:linear-gradient(180deg,var(--forest) 0%,#0f3123 100%);display:flex;align-items:center;justify-content:center;padding:16px}
 .login-bg[hidden]{display:none}
 .modal.wide{max-width:1120px}
@@ -2561,7 +2562,7 @@ async function autoPull(force) {
     if (j.data.estimates) { if (j.data.estimates.length > 1) importInto('estimates', j.data.estimates, 'replace'); else DB.estimates = []; }
     DB.meta.source = 'Google Sheets (live)'; DB.meta.verify = !!j.verify; SYNC.lastPull = Date.now(); saveDB();
     SYNC.busy = false; setSync('ok', 'updated ' + new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }));
-    if (!$('.modal-bg')) render();
+    if (!$('.modal-bg') || $('[data-firstpw]')) render();   /* the first sign-in question is not about the records, so they can load behind it */
   } catch (e) { SYNC.busy = false; SYNC.err = e.message; setSync('err'); console.warn('pull', e); }
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') autoPull(); });
@@ -2834,9 +2835,17 @@ async function doLogin() {
     scopeDB(DB); invalidate();
     localStorage.setItem(CFG.authKey, JSON.stringify(AUTH));
     f.pass.value = ''; applyAuth(); render(); autoPull(true); flushQueue();
+    if (givenPassword(j)) passwordForm(pass);
   } catch (e) {
     err.textContent = /wrong token/i.test(e.message) ? 'The Google Apps Script is an old version. The Admin needs to update it with the new Code.gs before anyone can sign in.' : e.message;
   } finally { btn.disabled = false; btn.textContent = 'Sign in'; }
+}
+/* Is this still the password that the Admin gave? The Apps Script says so (mustChange). The version before that only has the time
+   of the last password change in the session (user|role|expiry|division|time), which is empty for a login that never had one. */
+function givenPassword(j) {
+  if (j.role === 'admin') return false;
+  if (j.mustChange !== undefined) return j.mustChange;
+  try { return atob(j.session.split('.')[0].replace(/-/g, '+').replace(/_/g, '/')).split('|')[4] === ''; } catch { return false; }
 }
 function signOut(reason) {
   AUTH = null; try { localStorage.removeItem(CFG.authKey); } catch { }
@@ -2877,18 +2886,20 @@ function pageUsers() {
     $$('[data-udel]').forEach(b => b.onclick = () => confirmBox('Remove user?', `Remove the login <b>${esc(b.dataset.udel)}</b>? They will be signed out and can no longer sign in.`, 'Remove', () => { usersCall({ action: 'userDelete', user: b.dataset.udel }).then(() => { toast('User removed.'); pageUsers(); }).catch(e => toast(e.message, true)); }));
   }).catch(e => { $('#uCard').innerHTML = `<div class="notice bad">Could not load users: ${esc(e.message)}</div>`; });
 }
-/* A signed-in user changes their own password. The Admin's is set in the Apps Script. */
-function passwordForm() {
+/* A signed-in user changes their own password. The Admin's is set in the Apps Script.
+   first: the password just used to sign in, when it is the one the Admin gave; the user is then asked for an own one. */
+function passwordForm(first) {
+  first = typeof first === 'string' ? first : '';
   const f = (id, label, ac, help) => `<div class="f full"><label for="${id}">${label} <span class="req">*</span></label><input id="${id}" type="password" autocomplete="${ac}">${help ? `<span class="help">${help}</span>` : ''}</div>`;
-  const bg = modal('Change my password', `<form class="form" novalidate><input type="text" value="${esc(AUTH.user)}" autocomplete="username" hidden>${f('p_old', 'Present password', 'current-password')}${f('p_new', 'New password', 'new-password', 'At least 6 characters.')}${f('p_two', 'New password again', 'new-password')}
+  const bg = modal(first ? 'Choose your own password' : 'Change my password', `${first ? '<div class="notice info" data-firstpw>You signed in with the password given by the Admin. Please choose your own password now. If you press Later, you will be asked again at the next sign-in.</div>' : ''}<form class="form" novalidate><input type="text" value="${esc(AUTH.user)}" autocomplete="username" hidden>${first ? '' : f('p_old', 'Present password', 'current-password')}${f('p_new', 'New password', 'new-password', 'At least 6 characters.')}${f('p_two', 'New password again', 'new-password')}
     <button type="submit" hidden></button></form><p class="hint">Other computers and phones signed in as <b>${esc(AUTH.user)}</b> will have to sign in again with the new password.</p><div class="neg" role="alert" data-perr></div>`,
-    [{ label: 'Cancel' }, { label: 'Change password', cls: 'primary', onClick: () => { save(); return false; } }], 'sm');
+    [{ label: first ? 'Later' : 'Cancel' }, { label: 'Change password', cls: 'primary', onClick: () => { save(); return false; } }], 'sm');
   const btn = $('footer .primary', bg), err = $('[data-perr]', bg), me = AUTH;
   $('form', bg).onsubmit = e => { e.preventDefault(); save(); };
-  $('#p_old', bg).focus();
+  $(first ? '#p_new' : '#p_old', bg).focus();
   async function save() {
     if (btn.disabled) return;
-    const old = $('#p_old', bg).value, pass = $('#p_new', bg).value;
+    const old = first || $('#p_old', bg).value, pass = $('#p_new', bg).value;
     err.textContent = !old ? 'Enter your present password.' : pass.length < 6 ? 'The new password must be at least 6 characters.' : pass !== $('#p_two', bg).value ? 'The two new passwords are not the same.' : pass === old ? 'The new password is the same as the present one.' : '';
     if (err.textContent) return;
     btn.disabled = true; btn.textContent = 'Changing…';
