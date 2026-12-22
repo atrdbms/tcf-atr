@@ -333,6 +333,7 @@ const CFG = {
   sheetsToken: 'atr-tcf-2026',
   queueKey: 'tcf_atr_queue_v1',
   authKey: 'tcf_atr_auth_v1',
+  askedKey: 'tcf_atr_pass_asked_v1',
   /* Login roles. Admin is set in the Apps Script (Code.gs); Admin creates the other users on the Users page. */
   roles: { admin: 'Admin', technical: 'Technical (records verify)', dataentry: 'Data entry' },
   apoIn: 'Within APO',
@@ -2835,17 +2836,22 @@ async function doLogin() {
     scopeDB(DB); invalidate();
     localStorage.setItem(CFG.authKey, JSON.stringify(AUTH));
     f.pass.value = ''; applyAuth(); render(); autoPull(true); flushQueue();
-    if (givenPassword(j)) passwordForm(pass);
+    if (askPasswordOnce(j)) passwordForm(pass);
   } catch (e) {
     err.textContent = /wrong token/i.test(e.message) ? 'The Google Apps Script is an old version. The Admin needs to update it with the new Code.gs before anyone can sign in.' : e.message;
   } finally { btn.disabled = false; btn.textContent = 'Sign in'; }
 }
 /* Is this still the password that the Admin gave? The Apps Script says so (mustChange). The version before that only has the time
    of the last password change in the session (user|role|expiry|division|time), which is empty for a login that never had one. */
-function givenPassword(j) {
-  if (j.role === 'admin') return false;
-  if (j.mustChange !== undefined) return j.mustChange;
-  try { return atob(j.session.split('.')[0].replace(/-/g, '+').replace(/_/g, '/')).split('|')[4] === ''; } catch { return false; }
+const passTime = j => { try { return atob(j.session.split('.')[0].replace(/-/g, '+').replace(/_/g, '/')).split('|')[4]; } catch { return undefined; } };
+function givenPassword(j) { return j.role !== 'admin' && (j.mustChange !== undefined ? j.mustChange : passTime(j) === ''); }
+/* The question comes once in a browser for each password the Admin gives; a reset gives a new time, so it comes once more */
+function askPasswordOnce(j) {
+  if (!givenPassword(j)) return false;
+  let asked = {}; try { asked = JSON.parse(localStorage.getItem(CFG.askedKey) || '{}') || {}; } catch { }
+  const at = passTime(j) || 'first'; if (asked[j.user] === at) return false;
+  asked[j.user] = at; try { localStorage.setItem(CFG.askedKey, JSON.stringify(asked)); } catch { }
+  return true;
 }
 function signOut(reason) {
   AUTH = null; try { localStorage.removeItem(CFG.authKey); } catch { }
@@ -2891,7 +2897,7 @@ function pageUsers() {
 function passwordForm(first) {
   first = typeof first === 'string' ? first : '';
   const f = (id, label, ac, help) => `<div class="f full"><label for="${id}">${label} <span class="req">*</span></label><input id="${id}" type="password" autocomplete="${ac}">${help ? `<span class="help">${help}</span>` : ''}</div>`;
-  const bg = modal(first ? 'Choose your own password' : 'Change my password', `${first ? '<div class="notice info" data-firstpw>You signed in with the password given by the Admin. Please choose your own password now. If you press Later, you will be asked again at the next sign-in.</div>' : ''}<form class="form" novalidate><input type="text" value="${esc(AUTH.user)}" autocomplete="username" hidden>${first ? '' : f('p_old', 'Present password', 'current-password')}${f('p_new', 'New password', 'new-password', 'At least 6 characters.')}${f('p_two', 'New password again', 'new-password')}
+  const bg = modal(first ? 'Choose your own password' : 'Change my password', `${first ? '<div class="notice info" data-firstpw>You signed in with the password given by the Admin. Please choose your own password now. If you press Later, you can change it any time with the “Change password” button at the top of the page.</div>' : ''}<form class="form" novalidate><input type="text" value="${esc(AUTH.user)}" autocomplete="username" hidden>${first ? '' : f('p_old', 'Present password', 'current-password')}${f('p_new', 'New password', 'new-password', 'At least 6 characters.')}${f('p_two', 'New password again', 'new-password')}
     <button type="submit" hidden></button></form><p class="hint">Other computers and phones signed in as <b>${esc(AUTH.user)}</b> will have to sign in again with the new password.</p><div class="neg" role="alert" data-perr></div>`,
     [{ label: first ? 'Later' : 'Cancel' }, { label: 'Change password', cls: 'primary', onClick: () => { save(); return false; } }], 'sm');
   const btn = $('footer .primary', bg), err = $('[data-perr]', bg), me = AUTH;
