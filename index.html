@@ -497,6 +497,10 @@ function parseFin(v, lakhsIfRs = true) { /* "Rs2.000" in APO sheet = lakhs */
 /* ======================= DATA STORE ======================= */
 const SEED = JSON.parse(document.getElementById('seed').textContent);
 /* Field types that hold the ID of another record */
+/* Modules whose records are checked by a Technical login. Verified holds who verified the record and when; it is empty while the record is pending.
+   Only the Apps Script writes it (action verify), so it is never sent with a record's other details. */
+const VERIFY_T = ['apo', 'expenditure', 'receipts', 'cheques', 'estimates'];
+VERIFY_T.forEach(t => FIELDS[t].push({ k: 'verified', h: 'Verified', t: 'hidden' }));
 const LINK_T = ['apo', 'revitem', 'estimate', 'estitem'];
 const fromCols = t => !t || !t.rows ? [] : t.rows.map(r => Object.fromEntries(t.cols.map((c, i) => [c, r[i]])));
 const TABLES = ['activities', 'revenueItems', 'apo', 'expenditure', 'receipts', 'cheques', 'estimates'];
@@ -643,10 +647,10 @@ function toSheetRow(t, r, forSheet, fs) {
 }
 /* Column order used for CSV / Google Sheets: the sheet's own order, extra link columns appended at the end */
 const SHEET_ORDER = {
-  expenditure: ['id', 'year', 'month', 'circle', 'district', 'division', 'range', 'component', 'activity', 'work', 'soNo', 'voucherNo', 'voucherDate', 'qty', 'fin', 'remarks', 'apoId', 'estimateId', 'itemId', 'item'],
-  receipts: ['id', 'year', 'month', 'date', 'division', 'range', 'depositor', 'activity', 'mode', 'receiptNo', 'fin', 'remarks', 'revenueItemId'],
-  cheques: ['id', 'year', 'month', 'division', 'chequeNo', 'date', 'amount', 'reimbursement', 'schemeReimb', 'proceeding'],
-  estimates: ['id', 'division', 'range', 'soNo', 'date', 'name', 'component', 'item', 'fsrNo', 'unitCost', 'qty', 'phy', 'fin', 'remarks', 'year', 'apoStatus', 'pccfNo', 'pccfDate', 'pccfLink', 'enteredBy', 'ref', 'copy'],
+  expenditure: ['id', 'year', 'month', 'circle', 'district', 'division', 'range', 'component', 'activity', 'work', 'soNo', 'voucherNo', 'voucherDate', 'qty', 'fin', 'remarks', 'apoId', 'estimateId', 'itemId', 'item', 'verified'],
+  receipts: ['id', 'year', 'month', 'date', 'division', 'range', 'depositor', 'activity', 'mode', 'receiptNo', 'fin', 'remarks', 'revenueItemId', 'verified'],
+  cheques: ['id', 'year', 'month', 'division', 'chequeNo', 'date', 'amount', 'reimbursement', 'schemeReimb', 'proceeding', 'verified'],
+  estimates: ['id', 'division', 'range', 'soNo', 'date', 'name', 'component', 'item', 'fsrNo', 'unitCost', 'qty', 'phy', 'fin', 'remarks', 'year', 'apoStatus', 'pccfNo', 'pccfDate', 'pccfLink', 'enteredBy', 'ref', 'copy', 'verified'],
 };
 const orderedFields = t => SHEET_ORDER[t] ? SHEET_ORDER[t].map(k => FIELDS[t].find(f => f.k === k)) : FIELDS[t];
 function exportRows(t, recs, forSheet) { const fs = orderedFields(t); return [fs.map(f => f.h), ...recs.map(r => toSheetRow(t, r, forSheet, fs))]; }
@@ -666,7 +670,7 @@ function rowsToRecords(t, rows) {
       else if (f.t === 'num') o[f.k] = v === '' ? null : num(v);
       else if (f.t === 'date') o[f.k] = parseDate(v);
       else if (f.t === 'month') { const mi = MON3.findIndex(x => x.toLowerCase() === String(v).trim().slice(0, 3).toLowerCase()); o[f.k] = v === '' || mi < 0 ? String(v) : MONFULL[mi]; }
-      else if (f.t === 'division') { const d = Object.keys(CFG.divisions).find(x => low(x) === low(v)) || DIV_ALIAS[low(v).replace(/[^a-z]/g, '')]; o[f.k] = d || String(v); }
+      else if (f.k === 'division') { const d = Object.keys(CFG.divisions).find(x => low(x) === low(v)) || DIV_ALIAS[low(v).replace(/[^a-z]/g, '')]; o[f.k] = d || String(v); }
       else if (f.t === 'bool') o[f.k] = v === true || /^(true|yes|y|1)$/i.test(String(v));
       else if (f.t === 'apostatus') o[f.k] = /out/i.test(String(v)) ? CFG.apoOut : CFG.apoIn;
       else o[f.k] = String(v);
@@ -710,7 +714,7 @@ function importInto(t, rows, mode) {
 /* ---------- CSV import that never adds the same entry twice ---------- */
 /* What makes two entries "the same" when the CSV row has no ID (or a different one). Receipts: same date, revenue item, amount
    and receipt no. Other modules: every column except these. */
-const IMP_IGNORE = ['id', 'circle', 'district', 'remarks', 'proceeding', 'apoId', 'estimateId', 'itemId', 'item', 'enteredBy', 'ref', 'copy', 'pccfLink'];
+const IMP_IGNORE = ['id', 'circle', 'district', 'remarks', 'proceeding', 'apoId', 'estimateId', 'itemId', 'item', 'enteredBy', 'ref', 'copy', 'pccfLink', 'verified'];
 /* Same value however the CSV, Excel or the Google Sheet writes it: 1,000.00 = 1000, 0012 = 12, extra spaces, capitals */
 function impNorm(t, k, v) {
   if (k === 'apoStatus' && !v) v = CFG.apoIn;   /* a file without this column means within the APO, as when it is read back from the sheet */
@@ -730,8 +734,9 @@ function impKey(t, r) {
    same (already saved, identical), change (same ID, different details), saved (no ID match, but the entry is already there),
    twin (repeated inside the file) or new. */
 function planImport(t, rows, fix, links = new Map()) {
-  const { recs, missing, has } = rowsToRecords(t, rows);
+  const { recs, missing, has: cols } = rowsToRecords(t, rows), has = cols.filter(k => k !== 'verified');
   if (!recs.length) throw new Error('No data rows found.');
+  if (VERIFY_T.includes(t)) recs.forEach(r => { r.verified = ''; });   /* a file cannot verify records */
   /* fix: names corrected on the check screen, typed name -> right name */
   /* A division login imports only its own rows; a row without a division counts as its own */
   const other = [];
@@ -949,7 +954,8 @@ function openNameCheck() {
   $$('[data-cgo]', bg).forEach(b => b.onclick = () => {
     const g = iss[+b.dataset.cgo], to = $(`[data-cfix="${b.dataset.cgo}"]`, bg).value; if (!to) return;
     /* looked up again: the sheet may have been reloaded while this was open */
-    const recs = nameIssues('expenditure', DB.expenditure).find(x => x.key === g.key)?.recs || [];
+    const recs = nameIssues('expenditure', DB.expenditure).find(x => x.key === g.key)?.recs.filter(r => !isLocked('expenditure', r)) || [];
+    if (!recs.length) return toast('These entries are verified. Ask the Technical officer to correct them.', true);
     recs.forEach(r => { r[g.f] = to; });
     if (g.f === 'activity') relink('expenditure', recs);   /* the right activity can now be linked to its APO work */
     saveDB(); enqueue(recs.map(r => opUpsert('expenditure', r)));
@@ -1148,6 +1154,21 @@ const MODS = {
   },
 };
 
+/* ---------- Verification: a Technical login or the Admin marks a record as checked; Data entry cannot change it after that ---------- */
+const verifyOn = t => VERIFY_T.includes(t) && !!DB.meta.verify;   /* off until the Apps Script knows the verify action */
+const isVerified = r => (r.rows || [r]).some(x => !!x.verified);   /* the items of work of one estimate are verified together */
+const isLocked = (t, r) => verifyOn(t) && !can('verify') && isVerified(r);
+const LOCKED_MSG = 'This record is verified, so a Data entry login cannot change it. Ask the Technical officer to undo the verification first.';
+VERIFY_T.forEach(t => {
+  MODS[t].cols.splice(1, 0, { k: 'verified', h: 'Status', render: r => isVerified(r) ? `<span class="badge ok" title="${esc((r.rows || [r]).find(x => x.verified).verified)}">✓ Verified</span>` : '<span class="badge warn">Pending</span>' });
+  MODS[t].filters.push('verified');
+});
+const colsOf = t => MODS[t].cols.filter(c => c.k !== 'verified' || verifyOn(t));
+/* Verified records that renaming this master entry would change */
+const lockedByRename = (t, old, r) => can('verify') ? 0
+  : t === 'activities' && (old.component !== r.component || old.activity !== r.activity) ? ['apo', 'expenditure'].reduce((n, k) => n + DB[k].filter(x => x.component === old.component && x.activity === old.activity && isLocked(k, x)).length, 0)
+  : t === 'revenueItems' && (old.activity !== r.activity || old.division !== r.division || old.range !== r.range) ? DB.receipts.filter(x => +x.revenueItemId === +r.id && isLocked('receipts', x)).length : 0;
+
 /* ======================= FILTERS ======================= */
 const FILTER_DEF = {
   year: { label: 'Financial year', opts: () => fyFirst(), test: (r, v) => r.year === v },
@@ -1160,6 +1181,7 @@ const FILTER_DEF = {
   month: { label: 'Month', opts: () => CFG.months, test: (r, v) => r.month === v },
   mode: { label: 'Mode', opts: () => uniq([...CFG.modes, ...DB.receipts.map(r => r.mode)]), test: (r, v) => r.mode === v },
   revitem: { label: 'Revenue item', opts: s => uniq(DB.revenueItems.filter(i => (!s.f.division || i.division === s.f.division) && (!s.f.range || i.range === s.f.range)).map(i => i.activity)).sort(), test: (r, v) => r.activity === v },
+  verified: { label: 'Status', opts: () => ['Pending', 'Verified'], test: (r, v) => (v === 'Verified') === isVerified(r) },
   reimb: { label: 'Reimbursement', opts: () => ['Yes', 'No'], test: (r, v) => (v === 'Yes') === !!r.reimbursement },
   chqdiv: { label: 'Division', opts: () => chequeDivs(), test: (r, v) => r.division === v },
   apostatus: { label: 'APO', opts: () => [CFG.apoIn, CFG.apoOut], test: (r, v) => (r.apoStatus || CFG.apoIn) === v },
@@ -1182,7 +1204,7 @@ function filterBar(key) {
   const m = MODS[key], s = state(key);
   return `<div class="filters" data-fkey="${key}">
     <label class="search">Search<input type="search" data-q value="${esc(s.q)}" placeholder="Search ${esc(m.search.slice(0, 3).map(k => (FIELDS[key].find(f => f.k === k)?.label || FIELDS[key].find(f => f.k === k)?.h || k)).join(', ').toLowerCase())}…"></label>
-    ${m.filters.filter(k => !(myDiv() && (k === 'division' || k === 'chqdiv'))).map(k => `<label>${FILTER_DEF[k].label}<select data-f="${k}"><option value="">All</option>${FILTER_DEF[k].opts(s).map(o => opt(o, s.f[k])).join('')}</select></label>`).join('')}
+    ${m.filters.filter(k => (k !== 'verified' || verifyOn(key)) && !(myDiv() && (k === 'division' || k === 'chqdiv'))).map(k => `<label>${FILTER_DEF[k].label}<select data-f="${k}"><option value="">All</option>${FILTER_DEF[k].opts(s).map(o => opt(o, s.f[k])).join('')}</select></label>`).join('')}
     <span class="spacer"></span>
     ${Object.values(s.f).some(Boolean) || s.q ? `<button class="btn small" data-clear>Clear filters</button>` : ''}
   </div>`;
@@ -1197,12 +1219,15 @@ function bindFilters(root, key, rerender) {
 
 /* ======================= TABLE ======================= */
 function tableHTML(key, rows, opts = {}) {
-  const m = MODS[key], s = state(key);
+  const cols = colsOf(key), s = state(key), ver = verifyOn(key) && can('verify');
   const total = rows.length, pages = Math.max(1, Math.ceil(total / CFG.pageSize));
   if (s.page > pages) s.page = pages;
   const pageRows = opts.all ? rows : rows.slice((s.page - 1) * CFG.pageSize, s.page * CFG.pageSize);
+  const nPend = pageRows.filter(r => !isVerified(r)).length;
   const val = (c, r) => c.calc ? c.calc(r) : r[c.k];
   const cell = (c, r) => {
+    /* next to the status, so that the button is seen without scrolling a wide table sideways */
+    if (c.k === 'verified' && ver) return `<td class="nowrap">${c.render(r)} ${isVerified(r) ? `<button class="btn small" data-unverify="${esc(r.id)}">Undo verify</button>` : `<button class="btn small primary" data-verify="${esc(r.id)}">Verify</button>`}</td>`;
     if (c.render) return `<td class="${c.cls || ''}">${c.render(r)}</td>`;
     const v = val(c, r);
     if (c.money) return `<td class="num${c.signed && v < 0 ? ' neg' : ''}">${v === null || v === '' || v === undefined ? '' : inr(v)}</td>`;
@@ -1210,14 +1235,14 @@ function tableHTML(key, rows, opts = {}) {
     if (c.date) return `<td class="nowrap">${fmtDate(v)}</td>`;
     return `<td class="${c.cls || ''}">${esc(v)}</td>`;
   };
-  const sums = m.cols.map(c => c.sum ? rows.reduce((a, r) => a + num(val(c, r)), 0) : null);
+  const sums = cols.map(c => c.sum ? rows.reduce((a, r) => a + num(val(c, r)), 0) : null);
   const firstSum = sums.findIndex(x => x !== null);
   return `<div class="table-wrap" style="max-height:${opts.maxH || '68vh'}"><table class="data">
-    <thead><tr>${m.cols.map(c => `<th class="${c.money || c.numc ? 'num' : ''}" data-sort="${c.k}" aria-sort="${s.sort?.k === c.k ? (s.sort.dir > 0 ? 'ascending' : 'descending') : 'none'}">${esc(c.h)}<span class="arr">${s.sort?.k === c.k ? (s.sort.dir > 0 ? '▲' : '▼') : '↕'}</span></th>`).join('')}<th class="nosort act"><span class="sr-only">Actions</span></th></tr></thead>
-    <tbody>${pageRows.length ? pageRows.map(r => `<tr>${m.cols.map(c => cell(c, r)).join('')}<td class="act">${canChange(key) ? `<button class="btn small" data-edit="${esc(r.id)}">Edit</button> ` : ''}${key === 'revenueItems' && can('del') ? `<button class="btn small" data-merge="${esc(r.id)}" title="Move all receipts of this item to another item and remove this one">Merge into…</button> ` : ''}${can('del') && canChange(key) ? `<button class="btn small danger" data-del="${esc(r.id)}" aria-label="Delete record ${esc(r.id)}">✕</button>` : ''}</td></tr>`).join('') : `<tr><td colspan="${m.cols.length + 1}" class="empty">No records match these filters.</td></tr>`}</tbody>
-    ${firstSum >= 0 && total ? `<tfoot><tr>${m.cols.map((c, i) => i === 0 ? `<td colspan="1">Total (${nf0.format(total)} rec.)</td>` : sums[i] !== null ? `<td class="num${c.signed && sums[i] < 0 ? ' neg' : ''}">${inr(sums[i])}</td>` : '<td></td>').join('')}<td></td></tr></tfoot>` : ''}
+    <thead><tr>${cols.map(c => `<th class="${c.money || c.numc ? 'num' : ''}" data-sort="${c.k}" aria-sort="${s.sort?.k === c.k ? (s.sort.dir > 0 ? 'ascending' : 'descending') : 'none'}">${esc(c.h)}<span class="arr">${s.sort?.k === c.k ? (s.sort.dir > 0 ? '▲' : '▼') : '↕'}</span></th>`).join('')}<th class="nosort act"><span class="sr-only">Actions</span></th></tr></thead>
+    <tbody>${pageRows.length ? pageRows.map(r => `<tr>${cols.map(c => cell(c, r)).join('')}<td class="act">${isLocked(key, r) ? `<button class="btn small" data-view="${esc(r.id)}">View</button> ` : canChange(key) ? `<button class="btn small" data-edit="${esc(r.id)}">Edit</button> ` : ''}${key === 'revenueItems' && can('del') ? `<button class="btn small" data-merge="${esc(r.id)}" title="Move all receipts of this item to another item and remove this one">Merge into…</button> ` : ''}${can('del') && canChange(key) ? `<button class="btn small danger" data-del="${esc(r.id)}" aria-label="Delete record ${esc(r.id)}">✕</button>` : ''}</td></tr>`).join('') : `<tr><td colspan="${cols.length + 1}" class="empty">No records match these filters.</td></tr>`}</tbody>
+    ${firstSum >= 0 && total ? `<tfoot><tr>${cols.map((c, i) => i === 0 ? `<td colspan="1">Total (${nf0.format(total)} rec.)</td>` : sums[i] !== null ? `<td class="num${c.signed && sums[i] < 0 ? ' neg' : ''}">${inr(sums[i])}</td>` : '<td></td>').join('')}<td></td></tr></tfoot>` : ''}
   </table></div>
-  ${opts.all ? '' : `<div class="pager"><span>Showing ${total ? (s.page - 1) * CFG.pageSize + 1 : 0}–${Math.min(total, s.page * CFG.pageSize)} of ${nf0.format(total)} records</span>
+  ${opts.all ? '' : `<div class="pager"><span>Showing ${total ? (s.page - 1) * CFG.pageSize + 1 : 0}–${Math.min(total, s.page * CFG.pageSize)} of ${nf0.format(total)} records</span>${ver && nPend > 1 ? `<button class="btn small" data-verifypage>Verify the ${nPend} pending records on this page</button>` : ''}
     <span class="pg"><button class="btn small" data-pg="-1" ${s.page <= 1 ? 'disabled' : ''}>‹ Prev</button> Page ${s.page} of ${pages} <button class="btn small" data-pg="1" ${s.page >= pages ? 'disabled' : ''}>Next ›</button></span></div>`}`;
 }
 function bindTable(root, key, t, rerender) {
@@ -1226,6 +1251,10 @@ function bindTable(root, key, t, rerender) {
   $$('[data-pg]', root).forEach(b => b.onclick = () => { s.page += +b.dataset.pg; rerender(); });
   const findRec = id => MODS[t].find ? MODS[t].find(id) : DB[t].find(r => String(r.id) === id);
   $$('[data-edit]', root).forEach(b => b.onclick = () => openForm(t, findRec(b.dataset.edit)));
+  $$('[data-view]', root).forEach(b => b.onclick = () => viewRecord(t, findRec(b.dataset.view)));
+  $$('[data-verify]', root).forEach(b => b.onclick = () => verifyRecords(t, [findRec(b.dataset.verify)]));
+  $$('[data-unverify]', root).forEach(b => b.onclick = () => undoVerify(t, findRec(b.dataset.unverify)));
+  const vp = $('[data-verifypage]', root); if (vp) vp.onclick = () => verifyRecords(t, filtered(key, t).slice((s.page - 1) * CFG.pageSize, s.page * CFG.pageSize).filter(r => !isVerified(r)));
   $$('[data-merge]', root).forEach(b => b.onclick = () => mergeRevItem(DB.revenueItems.find(r => String(r.id) === b.dataset.merge)));
   $$('[data-del]', root).forEach(b => b.onclick = () => {
     if (!can('del')) return toast('Your login can add and edit records but not delete them.', true);
@@ -1238,10 +1267,77 @@ deleteRecord(t, r);
 /* Deleting a record takes two steps: check its details, then enter the password of the signed-in user.
    The password is checked by the Apps Script, so nothing is deleted when it can't be reached. */
 function recDetails(t, r) {
-  return MODS[t].cols.filter(c => !c.k.startsWith('_')).map(c => {
+  return colsOf(t).filter(c => !c.k.startsWith('_')).map(c => {
     const v = r[c.k];
     return [c.h, c.render ? c.render(r) : v == null || v === '' ? '—' : c.money ? inr(v) : c.date ? fmtDate(v) : esc(v)];
   }).map(([h, v]) => `<tr><th scope="row">${esc(h)}</th><td>${v}</td></tr>`).join('');
+}
+/* The record as a table; an estimate also with its items of work */
+function recInfo(t, r) {
+  return `<div class="table-wrap"><table class="recinfo">${recDetails(t, r)}</table></div>${r.rows ? `<h4>Items of work</h4><div class="table-wrap" style="max-height:260px"><table class="data"><thead><tr><th class="nosort">Item of work</th><th class="nosort num">Qty</th><th class="nosort num">Rate</th><th class="nosort">Per</th><th class="nosort num">Amount</th></tr></thead><tbody>${r.rows.map(x => `<tr><td>${esc(x.item)}</td><td class="num">${esc(x.qty ?? '')}</td><td class="num">${x.unitCost == null || x.unitCost === '' ? '' : inr(x.unitCost)}</td><td>${esc(x.phy ?? '')}</td><td class="num">${inr(x.fin)}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
+}
+function viewRecord(t, r) {
+  if (r) modal(`${MODS[t].nav} · ${r.id}`, `${isLocked(t, r) ? `<div class="notice info">${LOCKED_MSG}</div>` : ''}${recInfo(t, r)}`);
+}
+/* Sheet rows of a record: one, or one for each item of work of an estimate */
+const rowsOf = r => r.rows || [r];
+async function verifyCall(t, ids, more) {
+  if (queue().length && !(await flushQueue())) throw new Error('Earlier changes have not reached the Google Sheet yet. Please wait for "Synced" at the top of the page.');
+  const c = syncCfg();
+  return callSheets(c.url, { method: 'POST', body: JSON.stringify({ action: 'verify', token: c.token || '', session: AUTH?.session, t, ids, ...more }), signal: AbortSignal.timeout(120000) });
+}
+/* Does the sheet hold the details shown here? Links and years filled in by the site do not count. */
+function sameAsSheet(t, r, x) {
+  return FIELDS[t].every(f => ['id', 'verified'].includes(f.k) || (t === 'estimates' && f.k === 'year')
+    || (['apoId', 'revenueItemId', 'year', 'month'].includes(f.k) && (x[f.k] === null || x[f.k] === ''))
+    || impNorm(t, f.k, r[f.k]) === impNorm(t, f.k, x[f.k]));
+}
+/* The Apps Script first sends the saved rows. They are verified only if they are what the user sees here,
+   and only if nobody changes them in between (sig is a fingerprint of those rows). */
+function verifyRecords(t, recs) {
+  recs = recs.filter(Boolean); if (!recs.length) return;
+  const one = recs.length === 1, ids = recs.map(r => +r.id), mf = FIELDS[t].some(f => f.k === 'amount') ? 'amount' : 'fin';
+  let busy = false;
+  const bg = modal(one ? 'Verify record' : `Verify ${recs.length} records`, `${one ? recInfo(t, recs[0]) : `<p>You are verifying the <b>${recs.length} pending ${esc(MODS[t].nav)} records</b> shown on this page, total <b>${inr(sumBy(recs, mf))}</b>.</p>`}
+    <p>After this, Data entry logins cannot change ${one ? 'this record' : 'these records'}. You can undo it later.</p><span class="err" data-verr role="alert"></span>`,
+    [{ label: 'Cancel' }, { label: one ? 'Verify' : `Verify ${recs.length} records`, cls: 'primary', onClick: () => { go(); return false; } }], one ? '' : 'sm');
+  const btn = $('footer .primary', bg), err = $('[data-verr]', bg);
+  async function go() {
+    if (busy) return; busy = true; const label = btn.textContent; btn.disabled = true; btn.textContent = 'Verifying…'; err.textContent = '';
+    try {
+      const rowIds = recs.flatMap(rowsOf).map(x => +x.id), seen = await verifyCall(t, rowIds, {});
+      if (!bg.isConnected) return;
+      const now = new Map(rowsToRecords(t, seen.rows).recs.map(x => [+x.id, x])), mine = new Map(recs.flatMap(rowsOf).map(x => [+x.id, x]));
+      const same = now.size === mine.size && [...mine].every(([id, r]) => now.has(id) && sameAsSheet(t, r, now.get(id)));
+      const done = same ? await verifyCall(t, rowIds, { sig: seen.sig }) : null;
+      if (!bg.isConnected && !done) return;
+      if (!done || done.changed) {
+        await autoPull(true); bg.remove(); render();
+        modal('Not verified', `<p>${one ? 'This record was' : 'Some of these records were'} changed on another computer after your list was loaded, so nothing was verified.</p><p>The list now shows the latest details. Please check again and press Verify.</p>`, null, 'sm');
+        return;
+      }
+      stampLocal(t, rowIds, done.stamp); bg.remove(); render(); toast(one ? 'Record verified.' : `${recs.length} records verified.`);
+    } catch (e) {
+      if (!bg.isConnected) { toast('Not verified: ' + e.message, true); return; }
+      busy = false; btn.disabled = false; btn.textContent = label; err.textContent = 'Not verified. ' + e.message;
+    }
+  }
+}
+function undoVerify(t, r) {
+  if (!r) return;
+  confirmBox('Undo verification?', `${esc(MODS[t].nav)} record <b>${esc(r.id)}</b> will be Pending again, and Data entry logins can change it.`, 'Undo verify', () => {
+    const ids = rowsOf(r).map(x => +x.id);
+    verifyCall(t, ids, { off: true }).then(() => { stampLocal(t, ids, ''); render(); toast('Verification removed.'); }).catch(e => toast('Not changed: ' + e.message, true));
+  }, false);
+}
+function stampLocal(t, ids, stamp) {
+  const set = new Set(ids); DB[t].forEach(x => { if (set.has(+x.id)) x.verified = stamp ? x.verified || stamp : ''; }); saveDB();
+}
+/* Changes the Apps Script did not accept because the record was verified meanwhile: show them, and load the saved details again */
+function showRefused(ops) {
+  modal('Not saved: verified records', `<div class="notice bad"><b>${ops.length === 1 ? 'One change was' : `${ops.length} changes were`} not saved, because the record is already verified.</b></div>
+    <p>The saved details are shown again in the list. If the change is needed, ask the Technical officer to undo the verification, then enter it again. What you entered:</p>
+    ${ops.slice(0, 20).map(o => `<h4>${esc(SHEET_TABS[o.t])} · ${esc(o.id)}</h4><div class="table-wrap"><table class="recinfo">${(o.headers || []).map((h, i) => [h, o.row[i]]).filter(([, v]) => v !== '' && v != null).map(([h, v]) => `<tr><th scope="row">${esc(h)}</th><td>${esc(v)}</td></tr>`).join('')}</table></div>`).join('')}`);
 }
 function deleteRecord(t, r) {
   const name = `${esc(MODS[t].nav)} record <b>${esc(r.id)}</b>`, details = recDetails(t, r);
@@ -1414,6 +1510,7 @@ function readForm(bg, t, r) {
   return r;
 }
 function openForm(t, existing) {
+  if (existing && isLocked(t, existing)) return viewRecord(t, existing);
   if (t === 'estimates') return openEstimateForm(existing);
   const m = MODS[t];
   const r = existing ? { ...existing } : { id: nextId(t, START_ID[t]), ...m.defaults() };
@@ -1458,6 +1555,8 @@ function openForm(t, existing) {
     const wrn = m.warn?.(r);
     if (wrn && !warnOk) { modal('Component exceeded', wrn, [{ label: 'Go back' }, { label: 'Save anyway', cls: 'danger', onClick: () => { warnOk = true; if (save() !== false) bg.remove(); } }], 'sm'); return false; }
     if (t === 'estimates') r.enteredBy = AUTH ? AUTH.name || AUTH.user : '';
+    const nLock = existing ? lockedByRename(t, existing, r) : 0;
+    if (nLock) { modal('Used by verified records', `<p>This entry is used by <b>${nf0.format(nLock)}</b> verified record${nLock > 1 ? 's' : ''}, so a Data entry login cannot rename it. Ask the Technical officer to rename it.</p>`, null, 'sm'); return false; }
     if (DB[t].some(x => +x.id === +r.id && x !== existing)) { toast('That ID is already used.', true); return false; }
     delete r._origApo; delete r._origFin; delete r._origEst; delete r._origItem; delete r._legacy; delete r._so; delete r._vn;
     const ops = [];
@@ -1554,7 +1653,7 @@ function openEstimateForm(g) {
     const ref = +r.id; const old = g ? g.rows : [];
     let nid = g ? nextId(t, START_ID[t]) : Math.max(nextId(t, START_ID[t]), ref + 1);
     const head = Object.fromEntries(EST_HEAD.filter(k => k !== 'id').map(k => [k, r[k] ?? '']));
-    const rows = items.map((it, i) => ({ ...head, id: it.rid ?? (i === 0 && !g ? ref : nid++), ref, copy: r.copy || '', item: String(it.item).trim(), fsrNo: it.fsrNo ?? '', qty: it.qty === '' ? null : it.qty, unitCost: it.unitCost === '' ? null : it.unitCost, phy: it.phy ?? '', fin: num(it.fin), enteredBy: AUTH ? AUTH.name || AUTH.user : '' }));
+    const rows = items.map((it, i) => ({ ...head, id: it.rid ?? (i === 0 && !g ? ref : nid++), ref, copy: r.copy || '', verified: g?.rows.find(x => x.verified)?.verified || '', item: String(it.item).trim(), fsrNo: it.fsrNo ?? '', qty: it.qty === '' ? null : it.qty, unitCost: it.unitCost === '' ? null : it.unitCost, phy: it.phy ?? '', fin: num(it.fin), enteredBy: AUTH ? AUTH.name || AUTH.user : '' }));
     if (!g && rows.length && rows[0].id !== ref) rows[0].id = ref;
     const keep = new Set(rows.map(x => +x.id));
     const ops = old.filter(x => !keep.has(+x.id)).map(x => ({ t, id: x.id, del: true, headers: [], row: [] }));
@@ -2154,7 +2253,7 @@ function reviewImport(plan) {
   if (refuseFile(plan)) return;
   const { t, out } = plan, missing = plan.missing.filter(h => !/^id/i.test(h)), of = k => out.filter(x => x.kind === k), n = nf0.format;
   const money = FIELDS[t].find(f => f.k === 'fin' || f.k === 'amount'), sum = a => money ? ` (${inr(a.reduce((s, x) => s + num(x.r[money.k]), 0))})` : '';
-  const cols = MODS[t].cols.filter(c => !c.k.startsWith('_') && !['id', 'year', 'month', 'apoId', 'item'].includes(c.k) && FIELDS[t].some(f => f.k === c.k)).filter((c, i) => i < 7 || (money && c.k === money.k));
+  const cols = MODS[t].cols.filter(c => !c.k.startsWith('_') && !['id', 'year', 'month', 'apoId', 'item'].includes(c.k) && c.k !== 'verified' && FIELDS[t].some(f => f.k === c.k)).filter((c, i) => i < 7 || (money && c.k === money.k));
   const cell = (k, v) => { const f = FIELDS[t].find(y => y.k === k); return f.t === 'money' ? inr(v) : f.t === 'date' ? fmtDate(v) : f.t === 'bool' ? (v ? 'Yes' : 'No') : esc(v ?? '') || '—'; };
   const table = (list, last, note, tick) => `<div class="table-wrap" style="max-height:260px"><table class="data"><thead><tr>${tick ? '<th class="nosort"></th>' : ''}${cols.map(c => `<th class="nosort${c.money ? ' num' : ''}">${esc(c.h)}</th>`).join('')}${last ? `<th class="nosort">${last}</th>` : ''}</tr></thead><tbody>${list.map(x => `<tr>${tick ? `<td><input type="checkbox" data-i="${out.indexOf(x)}" aria-label="Import this row"></td>` : ''}${cols.map(c => `<td class="${c.money ? 'num' : c.date ? 'nowrap' : ''}">${cell(c.k, x.r[c.k])}</td>`).join('')}${last ? `<td>${note(x)}</td>` : ''}</tr>`).join('')}</tbody></table></div>`;
   const add = of('new'), edited = of('change'), same = of('same'), dup = out.filter(x => x.kind === 'saved' || x.kind === 'twin');
@@ -2419,7 +2518,7 @@ function syncCfg() { let c = {}; try { c = JSON.parse(localStorage.getItem(CFG.s
 const SYNC = { status: 'off', lastPull: 0, busy: false };
 function queue() { try { return JSON.parse(localStorage.getItem(CFG.queueKey) || '[]'); } catch { return []; } }
 function setQueue(q) { try { localStorage.setItem(CFG.queueKey, JSON.stringify(q)); } catch { } }
-function opUpsert(t, r) { const fs = orderedFields(t); return { t, id: r.id, headers: fs.map(f => f.h), row: toSheetRow(t, r, true, fs) }; }
+function opUpsert(t, r) { const fs = orderedFields(t).filter(f => f.k !== 'verified'); return { t, id: r.id, headers: fs.map(f => f.h), row: toSheetRow(t, r, true, fs) }; }
 function enqueue(ops) { if (!syncCfg().url) return; if (AUTH) ops.forEach(o => o.by = AUTH.user); setQueue(queue().concat(ops)); flushQueue(); }
 function setSync(st, extra) { SYNC.status = st; const el = $('#syncState'); if (!el) return;
   const n = queue().length;
@@ -2436,8 +2535,9 @@ async function flushQueue() {
   const q = queue().slice(0, 40); if (!q.length) return true; if (SYNC.busy || !AUTH) return false;
   SYNC.busy = true; setSync('busy');
   try {
-    await callSheets(c.url, { method: 'POST', body: JSON.stringify({ action: 'ops', token: c.token || '', session: AUTH.session, ops: q }) });
+    const j = await callSheets(c.url, { method: 'POST', body: JSON.stringify({ action: 'ops', token: c.token || '', session: AUTH.session, ops: q }) });
     setQueue(queue().slice(q.length)); SYNC.busy = false; setSync('ok');
+    if (j.refused?.length) { showRefused(j.refused.map(i => q[i]).filter(Boolean)); setTimeout(() => autoPull(true).then(render)); }
     if (queue().length) return flushQueue();
     return true;
   } catch (e) { SYNC.busy = false; SYNC.err = e.message; setSync('err'); console.warn('sync', e); return false; }
@@ -2459,7 +2559,7 @@ async function autoPull(force) {
     });
     /* Estimates may be empty (header row only): the sheet is the source of truth */
     if (j.data.estimates) { if (j.data.estimates.length > 1) importInto('estimates', j.data.estimates, 'replace'); else DB.estimates = []; }
-    DB.meta.source = 'Google Sheets (live)'; SYNC.lastPull = Date.now(); saveDB();
+    DB.meta.source = 'Google Sheets (live)'; DB.meta.verify = !!j.verify; SYNC.lastPull = Date.now(); saveDB();
     SYNC.busy = false; setSync('ok', 'updated ' + new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }));
     if (!$('.modal-bg')) render();
   } catch (e) { SYNC.busy = false; SYNC.err = e.message; setSync('err'); console.warn('pull', e); }
@@ -2703,7 +2803,7 @@ function pageReports() {
 /* Sign-in is checked by the Apps Script (Code.gs), which also refuses changes a role is not allowed to make.
    Admin: everything, and creates users. Technical: add, edit and delete. Data entry: add and edit only. */
 let AUTH = null;
-const can = what => !!AUTH && (what === 'users' ? AUTH.role === 'admin' : what === 'del' || what === 'imp' ? AUTH.role === 'admin' || AUTH.role === 'technical' : true);
+const can = what => !!AUTH && (what === 'users' ? AUTH.role === 'admin' : what === 'del' || what === 'imp' || what === 'verify' ? AUTH.role === 'admin' || AUTH.role === 'technical' : true);
 function initAuth() {
   try { const a = JSON.parse(localStorage.getItem(CFG.authKey) || 'null'); if (a && a.session && a.exp > Date.now()) AUTH = a; } catch { }
   $('#login form').onsubmit = e => { e.preventDefault(); doLogin(); };
@@ -2763,7 +2863,7 @@ async function usersCall(body) { const c = syncCfg(); return callSheets(c.url, {
 function pageUsers() {
   const main = $('#main');
   if (!can('users')) { main.innerHTML = `<div class="page-head"><div><h2>Users &amp; logins</h2></div></div><div class="notice bad">Only the Admin can manage users.</div>`; return; }
-  main.innerHTML = `<div class="page-head"><div><h2>Users &amp; logins</h2><p>Create logins for staff. <b>Data entry</b> users can add and edit records. <b>Technical (records verify)</b> users can add, edit and delete records. A login can be for all divisions or for <b>one division</b>, which then sees and enters only that division’s records and reports. Only the Admin can create or remove users.</p></div>
+  main.innerHTML = `<div class="page-head"><div><h2>Users &amp; logins</h2><p>Create logins for staff. <b>Data entry</b> users can add and edit records. <b>Technical (records verify)</b> users can add, edit, delete and <b>verify</b> records. Data entry users cannot change a record after it is verified. A login can be for all divisions or for <b>one division</b>, which then sees and enters only that division’s records and reports. Only the Admin can create or remove users.</p></div>
     <div class="actions"><button class="btn primary" id="uNew">＋ New user</button></div></div><div class="card" id="uCard"><p class="hint">Loading users…</p></div>`;
   let divs = null;   /* null: the Apps Script does not know divisions yet */
   $('#uNew').onclick = () => userForm(null, divs);
