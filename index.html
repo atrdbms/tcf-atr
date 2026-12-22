@@ -781,11 +781,13 @@ function groupEstimates(recs) {
     r.ref = first && first !== r ? refOf(first) : +r.id;
   });
 }
-/* What every row of a file must have; a file with a row that does not is refused. Depositor and receipt no may be empty in genuine receipts. */
+/* What every row of a file must have; a file with a row that does not is refused. Depositor and receipt no may be empty in genuine receipts, and the proceeding in genuine cheques. */
 const hasText = k => r => !!String(r[k] ?? '').trim();
 const IMP_NEED = {
   estimates: { word: 'estimate', cols: [['Name of the estimate', 'Estimate_Name', hasText('name')], ['SO No', 'SO_No', hasText('soNo')], ['Item of work', 'Item_of_work', hasText('item')]] },
   receipts: { word: 'receipt', cols: [['Date', 'Date', hasText('date')], ['Revenue item from the master list', 'Activity', r => !!revById(r.revenueItemId)], ['Amount', 'Fin', r => num(r.fin) > 0]] },
+  cheques: { word: 'cheque', cols: [['Division', 'Division', hasText('division')], ['Cheque No', 'Cheque No', hasText('chequeNo')], ['Date', 'Date', hasText('date')], ['Amount', 'Amount', r => num(r.amount) > 0]] },
+  apo: { word: 'APO', cols: [['Financial year', 'Year', hasText('year')], ['Division', 'Division', hasText('division')], ['Component', 'Component', hasText('component')], ['Activity', 'Activity', hasText('activity')], ['Name of the work', 'Name of the work', hasText('work')], ['Amount', 'Fin', r => num(r.fin) > 0]] },
 };
 /* Rows of the file that lack something needed: [{ row, r, miss }] */
 function badRows(plan) {
