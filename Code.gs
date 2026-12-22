@@ -20,6 +20,11 @@ const ESTIMATE_FOLDER = 'TCF estimate copies';          // Drive folder for uplo
 /* What each role may do. Data entry: add, and edit until a record is verified. Technical: add, edit, delete and verify. Admin: all, plus users. */
 const ROLES = { admin: { del: true, verify: true, users: true }, technical: { del: true, verify: true }, dataentry: {} };
 
+/* A login can be limited to deleting in these sheets only, whatever its role (Users & logins > Can delete).
+   DELETE_SOME_USERS have this until the Admin changes it there. */
+const DELETE_SOME = ['expenditure', 'estimates'];
+const DELETE_SOME_USERS = ['fdoachampet', 'fdoamrabad', 'fdosagar'];
+
 /* Sheets whose records are verified. The Verified column (added on the first verification) says when and by whom; empty = pending. */
 const VERIFY = ['apo', 'expenditure', 'receipts', 'cheques', 'estimates'];
 
@@ -68,7 +73,12 @@ function makeSession_(user, role, division, passAt) {
   const payload = user + '|' + role + '|' + exp + '|' + (division || '') + '|' + (passAt || '');
   return { session: b64_(payload) + '.' + sign_(payload), exp: exp };
 }
-/** Returns { user, role, division } for a valid session, or null. A removed user, or a changed role, division or password, ends old sessions. */
+/** 'some' = deletes only in DELETE_SOME, '' = as the role allows */
+function delRule_(user, u) { return u.del !== undefined ? u.del : DELETE_SOME_USERS.indexOf(user) >= 0 ? 'some' : ''; }
+/** The sheets (keys of SHEETS) in which a login may delete */
+function delSheets_(user, u) { return delRule_(user, u) === 'some' ? DELETE_SOME : ROLES[u.role].del ? Object.keys(SHEETS) : []; }
+
+/** Returns { user, role, division, del } for a valid session, or null. A removed user, or a changed role, division or password, ends old sessions. */
 function checkSession_(token) {
   if (!token || String(token).indexOf('.') < 0) return null;
   const parts = String(token).split('.');
@@ -77,10 +87,10 @@ function checkSession_(token) {
   if (sign_(payload) !== parts[1]) return null;
   const p = payload.split('|');
   if (+p[2] < Date.now()) return null;
-  if (p[0] === ADMIN_USER) return p[1] === 'admin' ? { user: p[0], role: 'admin', division: '' } : null;
+  if (p[0] === ADMIN_USER) return p[1] === 'admin' ? { user: p[0], role: 'admin', division: '', del: Object.keys(SHEETS) } : null;
   const u = users_()[p[0]];
   if (!u || u.role !== p[1] || (u.division || '') !== (p[3] || '') || String(u.passAt || '') !== (p[4] || '')) return null;
-  return { user: p[0], role: p[1], division: u.division || '' };
+  return { user: p[0], role: p[1], division: u.division || '', del: delSheets_(p[0], u) };
 }
 
 function login_(body) {
@@ -92,7 +102,7 @@ function login_(body) {
   const u = users_()[user];
   if (u && hash_(u.salt, pass) === u.hash) {
     const s = makeSession_(user, u.role, u.division, u.passAt);
-    return out_({ ok: true, user: user, name: u.name || user, role: u.role, division: u.division || '', series: u.series || 0, mustChange: !!u.given || !u.passAt, session: s.session, exp: s.exp });
+    return out_({ ok: true, user: user, name: u.name || user, role: u.role, division: u.division || '', series: u.series || 0, del: delSheets_(user, u), mustChange: !!u.given || !u.passAt, session: s.session, exp: s.exp });
   }
   Utilities.sleep(1500);   // slow down password guessing
   if (user === ADMIN_USER && ADMIN_PASSWORD === 'CHANGE-THIS-PASSWORD') return out_({ ok: false, error: 'Set ADMIN_PASSWORD in the Apps Script and deploy a new version first.' });
@@ -129,7 +139,7 @@ function doGet(e) {
       .filter(function (r) { return r.some(function (c) { return String(c).trim() !== ''; }); });
     if (who.division && SHARED.indexOf(k) < 0) data[k] = ownRows_(data[k], who.division);
   });
-  return out_({ ok: true, data: data, verify: true });
+  return out_({ ok: true, data: data, verify: true, del: who.del });
 }
 
 /** The header row and the rows of one division. A sheet without a Division column gives no rows. */
@@ -146,7 +156,7 @@ function applyOps_(ops, who) {
   ops.forEach(function (o, n) {
     const cfg = SHEETS[o.t];
     if (!cfg) return;
-    if (o.del && !ROLES[who.role].del) throw new Error('Your login can add and edit records but not delete them.');
+    if (o.del && who.del.indexOf(o.t) < 0) throw new Error('Your login cannot delete records in ' + cfg.tab + '.');
     if (who.division && SHARED.indexOf(o.t) >= 0) throw new Error('Your login is for ' + who.division + ' division only and cannot change the ' + cfg.tab + ' list.');
     const sh = SpreadsheetApp.openById(cfg.id).getSheetByName(cfg.tab);
     const head = sh.getRange(1, 1, 1, Math.max(sh.getLastColumn(), 1)).getDisplayValues()[0].map(String);
@@ -161,7 +171,7 @@ function applyOps_(ops, who) {
           (!o.del && (nc >= 0 || at < 0) && !sameDiv_(nc >= 0 ? o.row[nc] : '', who.division)))
         throw new Error('Your login is for ' + who.division + ' division only. Record ' + o.id + ' in ' + cfg.tab + ' was not changed.');
     }
-    if (o.del) { if (at >= 0) sh.deleteRow(at + 2); return; }
+    if (o.del && at < 0) return;               // already deleted
     const vc = VERIFY.indexOf(o.t) >= 0 ? head.map(norm).indexOf('verified') : -1;
     let stamp = '';                            // of this record, or of the estimate that a new item of work belongs to
     if (vc >= 0 && at >= 0) stamp = String(sh.getRange(at + 2, vc + 1).getDisplayValues()[0][0]).trim();
@@ -172,6 +182,7 @@ function applyOps_(ops, who) {
       });
     }
     if (stamp && !ROLES[who.role].verify) { refused.push(n); return; }
+    if (o.del) { sh.deleteRow(at + 2); return; }
     const vi = o.headers.map(norm).indexOf('verified');   // only verify_ writes this column
     if (vi >= 0) { o.headers = o.headers.filter(function (h, i) { return i !== vi; }); o.row = o.row.filter(function (v, i) { return i !== vi; }); }
     o.headers.forEach(function (h) {           // add any new column (e.g. APO ID) to the header row
@@ -302,6 +313,7 @@ function doPost(e) {
         u.given = true;                       // set by the Admin: the user is asked for an own password at sign-in
       }
       if (!u.hash) return out_({ ok: false, error: 'A password is required.' });
+      if (body.del !== undefined) u.del = body.del === 'some' ? 'some' : '';
       if (body.division !== undefined) u.division = body.division || '';
       if (u.division && !u.series) {          // own number series for new records (1 = 100001 onwards), as a division login cannot see which numbers the others used
         u.series = 1 + Number(PROPS.getProperty('lastSeries') || 0);
@@ -310,7 +322,7 @@ function doPost(e) {
       all[user] = u; saveUsers_(all);
     }
     if (body.action === 'userDelete') { delete all[String(body.user || '')]; saveUsers_(all); }
-    return out_({ ok: true, admin: ADMIN_USER, divisions: DIVISIONS, users: Object.keys(all).sort().map(function (k) { return { user: k, name: all[k].name, role: all[k].role, division: all[k].division || '', created: all[k].created }; }) });
+    return out_({ ok: true, admin: ADMIN_USER, divisions: DIVISIONS, delRules: true, users: Object.keys(all).sort().map(function (k) { return { user: k, name: all[k].name, role: all[k].role, division: all[k].division || '', del: delRule_(k, all[k]), created: all[k].created }; }) });
   }
 
   const lock = LockService.getScriptLock();

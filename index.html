@@ -1244,7 +1244,7 @@ function tableHTML(key, rows, opts = {}) {
   const firstSum = sums.findIndex(x => x !== null);
   return `${ver && nPend ? `<div class="tickbar"><label><input type="checkbox" class="tick" data-tickall> Tick all ${nPend} pending on this page</label><button class="btn small primary" data-verifyticked></button><button class="btn small" data-untick>Clear ticks</button></div>` : ''}<div class="table-wrap" style="max-height:${opts.maxH || '68vh'}"><table class="data">
     <thead><tr>${cols.map(c => `<th class="${c.money || c.numc ? 'num' : ''}" data-sort="${c.k}" aria-sort="${s.sort?.k === c.k ? (s.sort.dir > 0 ? 'ascending' : 'descending') : 'none'}">${esc(c.h)}<span class="arr">${s.sort?.k === c.k ? (s.sort.dir > 0 ? '▲' : '▼') : '↕'}</span></th>`).join('')}<th class="nosort act"><span class="sr-only">Actions</span></th></tr></thead>
-    <tbody>${pageRows.length ? pageRows.map(r => `<tr>${cols.map(c => cell(c, r)).join('')}<td class="act">${isLocked(key, r) ? `<button class="btn small" data-view="${esc(r.id)}">View</button> ` : canChange(key) ? `<button class="btn small" data-edit="${esc(r.id)}">Edit</button> ` : ''}${key === 'revenueItems' && can('del') ? `<button class="btn small" data-merge="${esc(r.id)}" title="Move all receipts of this item to another item and remove this one">Merge into…</button> ` : ''}${can('del') && canChange(key) ? `<button class="btn small danger" data-del="${esc(r.id)}" aria-label="Delete record ${esc(r.id)}">✕</button>` : ''}</td></tr>`).join('') : `<tr><td colspan="${cols.length + 1}" class="empty">No records match these filters.</td></tr>`}</tbody>
+    <tbody>${pageRows.length ? pageRows.map(r => `<tr>${cols.map(c => cell(c, r)).join('')}<td class="act">${isLocked(key, r) ? `<button class="btn small" data-view="${esc(r.id)}">View</button> ` : canChange(key) ? `<button class="btn small" data-edit="${esc(r.id)}">Edit</button> ` : ''}${key === 'revenueItems' && canDel(key) ? `<button class="btn small" data-merge="${esc(r.id)}" title="Move all receipts of this item to another item and remove this one">Merge into…</button> ` : ''}${canDel(key) && canChange(key) && !isLocked(key, r) ? `<button class="btn small danger" data-del="${esc(r.id)}" aria-label="Delete record ${esc(r.id)}">✕</button>` : ''}</td></tr>`).join('') : `<tr><td colspan="${cols.length + 1}" class="empty">No records match these filters.</td></tr>`}</tbody>
     ${firstSum >= 0 && total ? `<tfoot><tr>${cols.map((c, i) => i === 0 ? `<td colspan="1">Total (${nf0.format(total)} rec.)</td>` : sums[i] !== null ? `<td class="num${c.signed && sums[i] < 0 ? ' neg' : ''}">${inr(sums[i])}</td>` : '<td></td>').join('')}<td></td></tr></tfoot>` : ''}
   </table></div>
   ${opts.all ? '' : `<div class="pager"><span>Showing ${total ? (s.page - 1) * CFG.pageSize + 1 : 0}–${Math.min(total, s.page * CFG.pageSize)} of ${nf0.format(total)} records</span>
@@ -1279,7 +1279,7 @@ function bindTable(root, key, t, rerender) {
   bindTicks(root, key, t);
   $$('[data-merge]', root).forEach(b => b.onclick = () => mergeRevItem(DB.revenueItems.find(r => String(r.id) === b.dataset.merge)));
   $$('[data-del]', root).forEach(b => b.onclick = () => {
-    if (!can('del')) return toast('Your login can add and edit records but not delete them.', true);
+    if (!canDel(t)) return toast('Your login cannot delete records here.', true);
     const r = findRec(b.dataset.del); const why = MODS[t].canDelete?.(r);
     if (why) return modal('Cannot delete', `<p>${esc(why)}</p>`, null, 'sm');
 deleteRecord(t, r);
@@ -1376,11 +1376,12 @@ function deleteRecord(t, r) {
       if (MODS[t].del) { const ops = MODS[t].del(now); saveDB(); enqueue(ops); }
       else { DB[t] = DB[t].filter(x => x !== now); saveDB(); enqueue([{ t, id: now.id, del: true, headers: [], row: [] }]); }
       toast('Record deleted.'); render();
-    }) }], 'sm');
+    }, j => canDel(t, j)) }], 'sm');
 }
 /* Second step of anything that deletes records: onOk runs only after the Apps Script accepts the signed-in user's password.
    what: "To delete …", not: what did not happen when the password is wrong or can't be checked. */
-function askPassword(title, what, okLabel, not, onOk) {
+/* may: is the login still allowed to do it, by what the Apps Script answers */
+function askPassword(title, what, okLabel, not, onOk, may = j => j.role === 'admin' || j.role === 'technical') {
   let busy = false;
   const bg = modal(title, `<p>${what}, enter the password for your login <b>${esc(AUTH?.user)}</b>. This cannot be undone on this site.</p>
     <form class="form" novalidate><div class="f full"><label for="del_pass">Your password</label><input id="del_pass" type="password" autocomplete="new-password"><span class="err" id="del_err" role="alert"></span></div></form>`,
@@ -1398,7 +1399,7 @@ function askPassword(title, what, okLabel, not, onOk) {
     try {
       const j = await callSheets(c.url, { method: 'POST', body: JSON.stringify({ action: 'login', user, pass }), signal: AbortSignal.timeout(60000) });
       if (!j.session || j.user !== user) fail = unchecked;
-      else if (j.role !== 'admin' && j.role !== 'technical') fail = 'Your login is not allowed to delete records.';
+      else if (!may(j)) fail = `Your login is not allowed to do this, so ${not}.`;
     } catch (e) { fail = /wrong user name or password/i.test(e.message) ? `Wrong password, so ${not}.` : unchecked + ' ' + e.message; }
     if (!bg.isConnected || AUTH?.user !== user) return;   /* cancelled or signed out while checking */
     busy = false; btn.disabled = false; btn.textContent = okLabel;
@@ -1608,7 +1609,7 @@ function openEstimateForm(g) {
     <tbody>${items.map((it, i) => `<tr><td>${i + 1}</td><td><textarea data-i="${i}" data-k="item" rows="1">${esc(it.item ?? '')}</textarea></td><td><input data-i="${i}" data-k="fsrNo" value="${esc(it.fsrNo ?? '')}"></td>
       <td><input data-i="${i}" data-k="qty" type="number" step="any" min="0" value="${esc(it.qty ?? '')}"></td><td><input data-i="${i}" data-k="unitCost" type="number" step="any" min="0" value="${esc(it.unitCost ?? '')}"></td>
       <td><input data-i="${i}" data-k="phy" value="${esc(it.phy ?? '')}"></td><td><input data-i="${i}" data-k="fin" type="number" step="any" min="0" value="${esc(it.fin ?? '')}"></td>
-      <td>${!it.rid || can('del') ? `<button type="button" class="btn small danger" data-rm="${i}" aria-label="Remove item ${i + 1}">✕</button>` : ''}</td></tr>`).join('')}</tbody>
+      <td>${!it.rid || canDel(t) ? `<button type="button" class="btn small danger" data-rm="${i}" aria-label="Remove item ${i + 1}">✕</button>` : ''}</td></tr>`).join('')}</tbody>
     <tfoot><tr><td></td><td colspan="5">Total (${items.length} item${items.length === 1 ? '' : 's'})</td><td class="num" data-total>${inr(total())}</td><td></td></tr></tfoot></table></div>
     <div class="actions" style="margin-top:6px"><button type="button" class="btn small" data-additem>＋ Add item</button><span class="help">Amount fills in as Qty × Rate; you can change it.</span></div>${errs._items ? `<span class="err">${esc(errs._items)}</span>` : ''}</div>`;
   const body = () => { r.fin = total(); return `<div class="notice info" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span><b>Fill from the estimate copy:</b> upload the scanned estimate (PDF or photo) and the name, division, range, items and DSO No are read from it. Check everything before saving.</span>
@@ -2585,7 +2586,9 @@ async function autoPull(force) {
     });
     /* Estimates may be empty (header row only): the sheet is the source of truth */
     if (j.data.estimates) { if (j.data.estimates.length > 1) importInto('estimates', j.data.estimates, 'replace'); else DB.estimates = []; }
-    DB.meta.source = 'Google Sheets (live)'; DB.meta.verify = !!j.verify; SYNC.lastPull = Date.now(); saveDB();
+    DB.meta.source = 'Google Sheets (live)'; DB.meta.verify = !!j.verify;
+    if (j.del) { AUTH.del = j.del; localStorage.setItem(CFG.authKey, JSON.stringify(AUTH)); }   /* the Admin may have changed it */
+    SYNC.lastPull = Date.now(); saveDB();
     SYNC.busy = false; setSync('ok', 'updated ' + new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }));
     if (!$('.modal-bg') || $('[data-firstpw]')) render();   /* the first sign-in question is not about the records, so they can load behind it */
   } catch (e) { SYNC.busy = false; SYNC.err = e.message; setSync('err'); console.warn('pull', e); }
@@ -2829,7 +2832,9 @@ function pageReports() {
 /* Sign-in is checked by the Apps Script (Code.gs), which also refuses changes a role is not allowed to make.
    Admin: everything, and creates users. Technical: add, edit and delete. Data entry: add and edit only. */
 let AUTH = null;
-const can = what => !!AUTH && (what === 'users' ? AUTH.role === 'admin' : what === 'del' || what === 'imp' || what === 'verify' ? AUTH.role === 'admin' || AUTH.role === 'technical' : true);
+/* May this login delete in a module? The Apps Script sends the list of modules (del) at sign-in and with the records, and enforces it. */
+const canDel = (t, who = AUTH) => !!who && (who.role === 'admin' || (Array.isArray(who.del) ? who.del.includes(t) : who.role === 'technical'));
+const can = what => !!AUTH && (what === 'users' ? AUTH.role === 'admin' : what === 'imp' || what === 'verify' ? AUTH.role === 'admin' || AUTH.role === 'technical' : true);
 function initAuth() {
   try { const a = JSON.parse(localStorage.getItem(CFG.authKey) || 'null'); if (a && a.session && a.exp > Date.now()) AUTH = a; } catch { }
   $('#login form').onsubmit = e => { e.preventDefault(); doLogin(); };
@@ -2855,7 +2860,7 @@ async function doLogin() {
     /* changes of another user still waiting in this browser cannot be sent with a division login */
     const wait = j.division ? queue().find(o => o.by && o.by !== j.user) : null;
     if (wait) throw new Error(`This browser still has changes by “${wait.by}” that have not reached the Google Sheets. “${wait.by}” or the Admin must sign in here first.`);
-    AUTH = { user: j.user, name: j.name, role: j.role, division: j.division || '', series: j.series || 0, session: j.session, exp: j.exp };
+    AUTH = { user: j.user, name: j.name, role: j.role, division: j.division || '', series: j.series || 0, del: j.del, session: j.session, exp: j.exp };
     Object.keys(ST).forEach(k => delete ST[k]);   /* filters of the last user */
     scopeDB(DB); invalidate();
     localStorage.setItem(CFG.authKey, JSON.stringify(AUTH));
@@ -2902,17 +2907,17 @@ async function usersCall(body) { const c = syncCfg(); return callSheets(c.url, {
 function pageUsers() {
   const main = $('#main');
   if (!can('users')) { main.innerHTML = `<div class="page-head"><div><h2>Users &amp; logins</h2></div></div><div class="notice bad">Only the Admin can manage users.</div>`; return; }
-  main.innerHTML = `<div class="page-head"><div><h2>Users &amp; logins</h2><p>Create logins for staff. <b>Data entry</b> users can add and edit records. <b>Technical (records verify)</b> users can add, edit, delete and <b>verify</b> records. Data entry users cannot change a record after it is verified. A login can be for all divisions or for <b>one division</b>, which then sees and enters only that division’s records and reports. Only the Admin can create or remove users.</p></div>
+  main.innerHTML = `<div class="page-head"><div><h2>Users &amp; logins</h2><p>Create logins for staff. <b>Data entry</b> users can add and edit records. <b>Technical (records verify)</b> users can add, edit, delete and <b>verify</b> records. Data entry users cannot change a record after it is verified. A login can be for all divisions or for <b>one division</b>, which then sees and enters only that division’s records and reports. <b>Can delete</b> can be limited to Expenditure and Estimates. Only the Admin can create or remove users.</p></div>
     <div class="actions"><button class="btn primary" id="uNew">＋ New user</button></div></div><div class="card" id="uCard"><p class="hint">Loading users…</p></div>`;
-  let divs = null;   /* null: the Apps Script does not know divisions yet */
-  $('#uNew').onclick = () => userForm(null, divs);
+  let rules = false, divs = null;   /* null: the Apps Script does not know divisions yet */
+  $('#uNew').onclick = () => userForm(null, divs, rules);
   usersCall({ action: 'users' }).then(j => {
-    const rows = j.users || []; divs = j.divisions || null;
-    $('#uCard').innerHTML = `${divs ? '' : '<div class="notice bad"><b>Division logins are not on yet.</b> Paste the new Code.gs into the Google Apps Script and deploy a new version. Until then every login sees all divisions.</div>'}<div class="table-wrap"><table class="data"><thead><tr><th class="nosort">User name</th><th class="nosort">Name</th><th class="nosort">Role</th><th class="nosort">Division</th><th class="nosort">Created</th><th class="nosort act"><span class="sr-only">Actions</span></th></tr></thead><tbody>
-      <tr><td>${esc(j.admin)}</td><td>Admin</td><td>${esc(CFG.roles.admin)}</td><td>All divisions</td><td class="hint">Set in the Apps Script</td><td></td></tr>
-      ${rows.map(u => `<tr><td>${esc(u.user)}</td><td>${esc(u.name)}</td><td>${esc(CFG.roles[u.role] || u.role)}</td><td>${u.division ? `<b>${esc(u.division)}</b>` : 'All divisions'}</td><td class="nowrap">${u.created ? fmtDate(u.created.slice(0, 10)) : ''}</td><td class="act"><button class="btn small" data-ued="${esc(u.user)}">Edit / reset password</button> <button class="btn small danger" data-udel="${esc(u.user)}">Remove</button></td></tr>`).join('')}
+    const rows = j.users || []; divs = j.divisions || null; rules = !!j.delRules;
+    $('#uCard').innerHTML = `${divs ? '' : '<div class="notice bad"><b>Division logins are not on yet.</b> Paste the new Code.gs into the Google Apps Script and deploy a new version. Until then every login sees all divisions.</div>'}<div class="table-wrap"><table class="data"><thead><tr><th class="nosort">User name</th><th class="nosort">Name</th><th class="nosort">Role</th><th class="nosort">Division</th>${rules ? '<th class="nosort">Can delete</th>' : ''}<th class="nosort">Created</th><th class="nosort act"><span class="sr-only">Actions</span></th></tr></thead><tbody>
+      <tr><td>${esc(j.admin)}</td><td>Admin</td><td>${esc(CFG.roles.admin)}</td><td>All divisions</td>${rules ? '<td>All modules</td>' : ''}<td class="hint">Set in the Apps Script</td><td></td></tr>
+      ${rows.map(u => `<tr><td>${esc(u.user)}</td><td>${esc(u.name)}</td><td>${esc(CFG.roles[u.role] || u.role)}</td><td>${u.division ? `<b>${esc(u.division)}</b>` : 'All divisions'}</td>${rules ? `<td>${u.del === 'some' ? 'Expenditure and Estimates only' : u.role === 'technical' ? 'All modules' : 'No'}</td>` : ''}<td class="nowrap">${u.created ? fmtDate(u.created.slice(0, 10)) : ''}</td><td class="act"><button class="btn small" data-ued="${esc(u.user)}">Edit / reset password</button> <button class="btn small danger" data-udel="${esc(u.user)}">Remove</button></td></tr>`).join('')}
       </tbody></table></div>${rows.length ? '' : '<p class="hint" style="margin-top:10px">No staff logins yet. Use “New user” to add Data entry and Technical logins.</p>'}`;
-    $$('[data-ued]').forEach(b => b.onclick = () => userForm(rows.find(u => u.user === b.dataset.ued), divs));
+    $$('[data-ued]').forEach(b => b.onclick = () => userForm(rows.find(u => u.user === b.dataset.ued), divs, rules));
     $$('[data-udel]').forEach(b => b.onclick = () => confirmBox('Remove user?', `Remove the login <b>${esc(b.dataset.udel)}</b>? They will be signed out and can no longer sign in.`, 'Remove', () => { usersCall({ action: 'userDelete', user: b.dataset.udel }).then(() => { toast('User removed.'); pageUsers(); }).catch(e => toast(e.message, true)); }));
   }).catch(e => { $('#uCard').innerHTML = `<div class="notice bad">Could not load users: ${esc(e.message)}</div>`; });
 }
@@ -2944,19 +2949,20 @@ function passwordForm(first) {
     }
   }
 }
-function userForm(u, divs) {
+function userForm(u, divs, rules) {
   const roleOpts = ['dataentry', 'technical'].map(k => opt(k, u?.role || 'dataentry', CFG.roles[k])).join('');
   modal(u ? 'Edit user · ' + u.user : 'New user', `<form class="form" novalidate>
     <div class="f"><label for="u_user">User name <span class="req">*</span></label><input id="u_user" value="${esc(u?.user || '')}" ${u ? 'readonly' : ''} autocapitalize="off" spellcheck="false"><span class="help">Letters, numbers, dot, dash or underscore.</span></div>
     <div class="f"><label for="u_name">Full name</label><input id="u_name" value="${esc(u?.name || '')}"></div>
     <div class="f"><label for="u_role">Role <span class="req">*</span></label><select id="u_role">${roleOpts}</select></div>
     ${divs ? `<div class="f"><label for="u_div">Division</label><select id="u_div"><option value="">All divisions</option>${divs.map(d => opt(d, u?.division || '')).join('')}</select><span class="help">${u ? 'After a change the user has to sign in again. The password stays the same.' : 'With one division, only its records and reports are shown and accepted.'}</span></div>` : ''}
+    ${rules ? `<div class="f"><label for="u_del">Can delete</label><select id="u_del">${opt('', u?.del || '', 'As the role allows')}${opt('some', u?.del || '', 'Only in Expenditure and Estimates')}</select><span class="help">By role: Technical can delete in all modules, Data entry cannot delete.</span></div>` : ''}
     <div class="f"><label for="u_pass">${u ? 'New password (leave blank to keep)' : 'Password <span class="req">*</span>'}</label><input id="u_pass" type="text" autocomplete="new-password"><span class="help">At least 6 characters. Give it to the user privately. The user can change it after signing in, with “Change password” at the top of the page.</span></div>
   </form>`, [{ label: 'Cancel' }, { label: u ? 'Save changes' : 'Create user', cls: 'primary', onClick: bg => {
     const user = $('#u_user', bg).value.trim().toLowerCase(), pass = $('#u_pass', bg).value;
     if (!/^[a-z0-9._-]{3,30}$/.test(user)) { toast('User name: 3 to 30 letters, numbers, dot, dash or underscore.', true); return false; }
     if ((!u || pass) && pass.length < 6) { toast('Password must be at least 6 characters.', true); return false; }
-    usersCall({ action: 'userSave', user, name: $('#u_name', bg).value.trim(), role: $('#u_role', bg).value, division: $('#u_div', bg)?.value, pass, isNew: !u })
+    usersCall({ action: 'userSave', user, name: $('#u_name', bg).value.trim(), role: $('#u_role', bg).value, division: $('#u_div', bg)?.value, del: $('#u_del', bg)?.value, pass, isNew: !u })
       .then(() => { toast(u ? 'User updated.' : 'User created.'); pageUsers(); }).catch(e => toast(e.message, true));
   } }]);
 }
