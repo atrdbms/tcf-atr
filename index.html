@@ -466,8 +466,9 @@ function parseDate(s) {
   s = String(s).trim(); if (!s) return '';
   let m;
   if ((m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(s))) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
-  if ((m = /^(\d{1,2})[-\s]([A-Za-z]{3,})[-\s,]*(\d{4})$/.exec(s))) { const mi = MON3.findIndex(x => x.toLowerCase() === m[2].slice(0, 3).toLowerCase()); if (mi >= 0) return `${m[3]}-${String(mi + 1).padStart(2, '0')}-${m[1].padStart(2, '0')}`; }
-  if ((m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(s))) return `${m[3]}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`; /* Sheets export m/d/yyyy */
+  if ((m = /^(\d{1,2})[-\s]([A-Za-z]{3,})[-\s,]*(\d{4}|\d{2})$/.exec(s))) { const mi = MON3.findIndex(x => x.toLowerCase() === m[2].slice(0, 3).toLowerCase()); if (mi >= 0) return `${m[3].length === 2 ? '20' + m[3] : m[3]}-${String(mi + 1).padStart(2, '0')}-${m[1].padStart(2, '0')}`; }
+  if ((m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(s))) return +m[1] > 12 ? `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : `${m[3]}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`; /* Sheets export m/d/yyyy */
+  if ((m = /^(\d{1,2})-(\d{1,2})-(\d{4})$/.exec(s))) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`; /* dd-mm-yyyy, as Excel saves dates in India */
   if ((m = /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec(s))) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`; /* dd.mm.yyyy */
   const d = new Date(s); return isNaN(d) ? '' : d.toISOString().slice(0, 10);
 }
@@ -615,7 +616,7 @@ const orderedFields = t => SHEET_ORDER[t] ? SHEET_ORDER[t].map(k => FIELDS[t].fi
 function exportRows(t, recs, forSheet) { const fs = orderedFields(t); return [fs.map(f => f.h), ...recs.map(r => toSheetRow(t, r, forSheet, fs))]; }
 /* 2-D rows (with header) -> records. Matches columns by header name. */
 function rowsToRecords(t, rows) {
-  if (!rows.length) return { recs: [], missing: [] };
+  if (!rows.length) return { recs: [], missing: [], has: [] };
   const head = rows[0].map(h => low(h));
   const idx = {}; const missing = [];
   FIELDS[t].forEach(f => { const names = [f.h, ...(f.aka || [])].map(low); const i = head.findIndex(h => names.includes(h)); if (i >= 0) idx[f.k] = i; else if (!['hidden', 'ro'].includes(f.t) && f.k !== 'apoId' && f.k !== 'estimateId' && f.k !== 'revenueItemId') missing.push(f.h); });
@@ -636,7 +637,7 @@ function rowsToRecords(t, rows) {
     });
     return o;
   }).filter(o => Object.values(o).some(v => v !== '' && v !== null && v !== false));
-  return { recs, missing };
+  return { recs, missing, has: Object.keys(idx) };
 }
 /* After import: fill links the sheets don't carry */
 function relink(t, recs) {
@@ -668,6 +669,73 @@ function importInto(t, rows, mode) {
   recs.forEach(r => { if (byId.has(+r.id)) { DB[t][byId.get(+r.id)] = r; updated++; } else { DB[t].push(r); byId.set(+r.id, DB[t].length - 1); added++; } });
   const ids = new Set(recs.map(r => +r.id));
   return { added, updated, missing, recs, removed: mode === 'replace' ? before.filter(r => !ids.has(+r.id)) : [] };
+}
+
+/* ---------- CSV import that never adds the same entry twice ---------- */
+/* What makes two entries "the same" when the CSV row has no ID (or a different one). Receipts: same date, revenue item, amount
+   and receipt no. Other modules: every column except these. */
+const IMP_IGNORE = ['id', 'circle', 'district', 'remarks', 'proceeding', 'apoId', 'estimateId', 'enteredBy', 'ref', 'copy', 'pccfLink'];
+/* Same value however the CSV, Excel or the Google Sheet writes it: 1,000.00 = 1000, 0012 = 12, extra spaces, capitals */
+function impNorm(t, k, v) {
+  if (v === null || v === undefined) return '';
+  if (t === 'apo' && k === 'fin') return String(Math.round(num(v) / 100)); /* the APO sheet keeps lakhs to 3 decimals */
+  const s = low(v); return /^-?[\d,]+(\.\d+)?$/.test(s) ? String(num(s)) : s;
+}
+function impKey(t, r) {
+  const n = k => impNorm(t, k, r[k]);
+  if (t === 'receipts') {
+    const it = revById(r.revenueItemId) || {}, p = k => n(k) || impNorm(t, k, it[k]);
+    return JSON.stringify([n('date') || n('year') + n('month'), p('division'), p('range'), p('activity'), n('fin'), n('receiptNo')]);
+  }
+  return JSON.stringify(FIELDS[t].filter(f => !IMP_IGNORE.includes(f.k)).map(f => n(f.k)));
+}
+/* Compares the CSV with the saved records, without changing anything. Each row becomes one of:
+   same (already saved, identical), change (same ID, different details), saved (no ID match, but the entry is already there),
+   twin (repeated inside the file) or new. */
+function planImport(t, rows) {
+  const { recs, missing, has } = rowsToRecords(t, rows);
+  if (!recs.length) throw new Error('No data rows found.');
+  const noId = new Set(recs.filter(r => r.id === null || isNaN(r.id)));
+  relink(t, recs);
+  const cur = DB[t], byId = new Map(cur.map(r => [+r.id, r])), used = new Set(), seen = new Set();
+  const out = recs.map(r => ({ r, key: impKey(t, r), old: null, kind: '' }));
+  /* 1. rows whose ID is already saved */
+  out.forEach(x => {
+    if (noId.has(x.r)) return;
+    if (seen.has(+x.r.id)) { noId.add(x.r); return; }   /* the same ID twice in one file: compare the later row by its details */
+    seen.add(+x.r.id);
+    const old = byId.get(+x.r.id); if (!old) return;
+    x.diff = FIELDS[t].filter(f => f.k !== 'id' && has.includes(f.k) && impNorm(t, f.k, x.r[f.k]) !== impNorm(t, f.k, old[f.k]));
+    x.old = old; x.kind = x.diff.length ? 'change' : 'same';
+    if (x.kind === 'same' || impKey(t, old) === x.key) used.add(old);
+  });
+  /* 2. the rest by their details, one saved entry for one CSV row */
+  const byKey = new Map(); cur.forEach(r => { if (used.has(r)) return; const k = impKey(t, r); if (!byKey.has(k)) byKey.set(k, []); byKey.get(k).push(r); });
+  const inFile = new Set(out.filter(x => x.kind === 'same').map(x => x.key));
+  out.forEach(x => {
+    if (x.kind === 'same' || (x.kind === 'change' && used.has(x.old))) { inFile.add(x.key); return; }
+    const hit = (byKey.get(x.key) || []).find(r => !used.has(r));
+    if (hit && hit !== x.old) { used.add(hit); x.old = hit; x.kind = 'saved'; }
+    else if (x.kind === 'change') used.add(x.old);
+    else x.kind = inFile.has(x.key) ? 'twin' : 'new';
+    inFile.add(x.key);
+  });
+  return { t, rows, missing, has, out, noId, base: cur };
+}
+function commitImport(plan, pick) {
+  const { t, has, noId } = plan, ids = new Set(DB[t].map(r => +r.id)), recs = [];
+  let next = Math.max(nextId(t, START_ID[t]), ...plan.out.filter(x => !noId.has(x.r)).map(x => num(x.r.id) + 1)), added = 0, updated = 0;
+  pick.forEach(x => {
+    if (x.kind === 'change') {
+      const r = { ...x.old };
+      /* columns that are not in the CSV keep their saved value */
+      FIELDS[t].forEach(f => { const v = x.r[f.k]; if (f.k !== 'id' && (has.includes(f.k) || (v !== '' && v !== null && v !== undefined && v !== false))) r[f.k] = v; });
+      DB[t][DB[t].findIndex(o => +o.id === +r.id)] = r; recs.push(r); updated++; return;
+    }
+    if (noId.has(x.r) || ids.has(+x.r.id)) x.r.id = next++;
+    ids.add(+x.r.id); DB[t].push(x.r); recs.push(x.r); added++;
+  });
+  return { added, updated, recs };
 }
 
 /* ======================= MODULE DEFINITIONS ======================= */
@@ -1282,16 +1350,25 @@ function moduleExport(key, t) {
   let rows = filtered(key, t);
   if (MODS[key].rows) { const refs = new Set(rows.map(g => +g.id)); rows = DB[t].filter(e => refs.has(refOf(e))); } download(`TCF_${MODS[key].nav.replace(/\s+/g, '_')}_${todayISO()}.csv`, '﻿' + toCSV(exportRows(t, rows, false)));
 }
+/* Latest sheet data first, so entries imported from another computer are also recognised. False if the sheet could not be reached. */
+async function freshPull() {
+  if (!syncCfg().url) return true;
+  const t0 = Date.now(); while (SYNC.busy && Date.now() - t0 < 30000) await new Promise(r => setTimeout(r, 300));
+  const before = Date.now(); await autoPull(true); return SYNC.lastPull >= before;
+}
 function moduleImport(t) {
   const html = `<p>Import a CSV file downloaded from the Google Sheet (<i>File → Download → Comma-separated values</i>) or exported from this site. Columns are matched by their header names (${FIELDS[t].filter(f => !['hidden', 'ro'].includes(f.t)).map(f => esc(f.h)).join(', ')}).</p>
+    <div class="notice info">Entries that are already saved are not added again, even if you import the same file more than once. You will see what is new before anything is saved.</div>
     <div class="form"><div class="f full"><label>CSV file</label><input type="file" accept=".csv,text/csv" id="imp_file"></div>
     <div class="f full"><label>How to import</label><select id="imp_mode"><option value="merge">Add new rows and update rows with the same ID</option><option value="replace">Replace all ${esc(MODS[t].nav)} records</option></select></div></div>`;
   modal(`Import ${MODS[t].nav} from CSV`, html, [{ label: 'Cancel' }, { label: 'Import', cls: 'primary', onClick: bg => {
     const file = $('#imp_file', bg).files[0]; if (!file) { toast('Choose a CSV file.', true); return false; }
     const mode = $('#imp_mode', bg).value;
-    file.text().then(txt => {
+    file.text().then(async txt => {
       try {
-        const res = importInto(t, parseCSV(txt), mode); saveDB();
+        const rows = parseCSV(txt);
+        if (mode === 'merge') { toast('Checking the file against saved entries…'); const fresh = await freshPull(); reviewImport(planImport(t, rows), fresh); return; }
+        const res = importInto(t, rows, mode); saveDB();
         /* send the imported rows to the Google Sheet as well (the sheet is the master copy) */
         enqueue([...res.removed.map(r => ({ t, id: r.id, del: true, headers: [], row: [] })), ...res.recs.map(r => opUpsert(t, r))]);
         render(); toast(`Imported: ${res.added} added, ${res.updated} updated${res.removed.length ? `, ${res.removed.length} removed` : ''}. Sending to Google Sheets…` + (res.missing.length ? ` Columns not found: ${res.missing.join(', ')}.` : ''));
@@ -1299,6 +1376,33 @@ function moduleImport(t) {
       catch (e) { toast('Import failed: ' + e.message, true); }
     });
   } }]);
+}
+/* Shows what the CSV would add, change and skip. Nothing is saved until Import is pressed here. */
+function reviewImport(plan, fresh) {
+  const { t, out } = plan, missing = plan.missing.filter(h => !/^id/i.test(h)), of = k => out.filter(x => x.kind === k), n = nf0.format;
+  const money = FIELDS[t].find(f => f.k === 'fin' || f.k === 'amount'), sum = a => money ? ` (${inr(a.reduce((s, x) => s + num(x.r[money.k]), 0))})` : '';
+  const cols = MODS[t].cols.filter(c => !c.k.startsWith('_') && !['id', 'year', 'month', 'apoId'].includes(c.k) && FIELDS[t].some(f => f.k === c.k)).filter((c, i) => i < 7 || (money && c.k === money.k));
+  const cell = (k, v) => { const f = FIELDS[t].find(y => y.k === k); return f.t === 'money' ? inr(v) : f.t === 'date' ? fmtDate(v) : f.t === 'bool' ? (v ? 'Yes' : 'No') : esc(v ?? '') || '—'; };
+  const table = (list, last, note, tick) => `<div class="table-wrap" style="max-height:260px"><table class="data"><thead><tr>${tick ? '<th class="nosort"></th>' : ''}${cols.map(c => `<th class="nosort${c.money ? ' num' : ''}">${esc(c.h)}</th>`).join('')}${last ? `<th class="nosort">${last}</th>` : ''}</tr></thead><tbody>${list.map(x => `<tr>${tick ? `<td><input type="checkbox" data-i="${out.indexOf(x)}" aria-label="Import this row"${x.kind === 'change' ? ' checked' : ''}></td>` : ''}${cols.map(c => `<td class="${c.money ? 'num' : c.date ? 'nowrap' : ''}">${cell(c.k, x.r[c.k])}</td>`).join('')}${last ? `<td>${note(x)}</td>` : ''}</tr>`).join('')}</tbody></table></div>`;
+  const add = of('new'), chg = of('change'), same = of('same'), dup = out.filter(x => x.kind === 'saved' || x.kind === 'twin');
+  const html = `${fresh ? '' : '<div class="notice bad">The Google Sheet could not be reached, so the file was compared only with the copy in this browser. Entries added recently from another computer may be missed.</div>'}
+    ${missing.length ? `<div class="notice">Columns not found in the file: ${esc(missing.join(', '))}.</div>` : ''}
+    <dl class="kv"><dt>New, will be added</dt><dd>${n(add.length)}${sum(add)}</dd><dt>Already saved, will be skipped</dt><dd>${n(same.length + dup.filter(x => x.kind === 'saved').length)}</dd>
+    ${dup.some(x => x.kind === 'twin') ? `<dt>Repeated inside the file, will be skipped</dt><dd>${n(dup.filter(x => x.kind === 'twin').length)}</dd>` : ''}${chg.length ? `<dt>Same ID, different details</dt><dd>${n(chg.length)}</dd>` : ''}</dl>
+    ${chg.length ? `<h4>Changes to saved entries</h4><p class="hint">These IDs are already saved with different details. Untick a row to keep the saved entry as it is.</p>${table(chg, 'What changes', x => `<b>ID ${esc(x.old.id)}</b><br>` + x.diff.map(f => `${esc(f.label || f.h)}: ${cell(f.k, x.old[f.k])} → ${cell(f.k, x.r[f.k])}`).join('<br>'), true)}` : ''}
+    ${dup.length ? `<h4>Look like duplicates, not added${sum(dup)}</h4><p class="hint">${t === 'receipts' ? 'Same date, revenue item, amount and receipt no.' : 'Same details.'} If a row is really a separate entry, tick it to add it.</p>${table(dup, 'Same as', x => x.kind === 'saved' ? `Saved entry ID ${esc(x.old.id)}` : 'Another row in this file', true)}` : ''}
+    ${add.length ? `<details style="margin-top:14px"><summary>Show the new entries</summary>${table(add.slice(0, 500))}${add.length > 500 ? `<p class="hint">First 500 of ${n(add.length)} shown.</p>` : ''}</details>` : ''}`;
+  const picked = bg => [...add, ...$$('[data-i]', bg).filter(c => c.checked).map(c => out[+c.dataset.i])];
+  const bg = modal(`Check before importing ${MODS[t].nav}`, html, [{ label: 'Cancel' }, { label: 'Import', cls: 'primary', onClick: b => {
+    /* the sheet was reloaded while this was open: compare again */
+    if (DB[t] !== plan.base) { toast('The records were just updated from Google Sheets. Please check again.', true); reviewImport(planImport(t, plan.rows), true); return; }
+    const pick = picked(b), res = commitImport(plan, pick); saveDB();
+    enqueue(res.recs.map(r => opUpsert(t, r)));
+    render(); toast(`Imported: ${res.added} added, ${res.updated} updated, ${out.length - pick.length} skipped. Sending to Google Sheets…`);
+  } }], 'wide');
+  const btn = $('footer .primary', bg);
+  const upd = () => { const c = picked(bg).length; btn.disabled = !c; btn.textContent = c ? `Import ${n(c)} ${c > 1 ? 'entries' : 'entry'}` : 'Nothing new to import'; };
+  bg.addEventListener('change', upd); upd();
 }
 
 function pageModule(key) {
