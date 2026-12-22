@@ -395,6 +395,7 @@ const FIELDS = {
     { k: 'qty', h: 'Qty', t: 'num', label: 'Quantity (Qty)' },
     { k: 'fin', h: 'Fin', t: 'money', req: 1, label: 'Amount spent – Fin (₹)' },
     { k: 'remarks', h: 'Remarks', t: 'textarea', full: 1 },
+    { k: 'scan', h: 'Voucher_Scan', t: 'hidden' },
   ],
   receipts: [
     { k: 'id', h: 'ID', t: 'id' },
@@ -652,7 +653,7 @@ function toSheetRow(t, r, forSheet, fs) {
 }
 /* Column order used for CSV / Google Sheets: the sheet's own order, extra link columns appended at the end */
 const SHEET_ORDER = {
-  expenditure: ['id', 'year', 'month', 'circle', 'district', 'division', 'range', 'component', 'activity', 'work', 'soNo', 'voucherNo', 'voucherDate', 'qty', 'fin', 'remarks', 'apoId', 'estimateId', 'itemId', 'item', 'verified'],
+  expenditure: ['id', 'year', 'month', 'circle', 'district', 'division', 'range', 'component', 'activity', 'work', 'soNo', 'voucherNo', 'voucherDate', 'qty', 'fin', 'remarks', 'apoId', 'estimateId', 'itemId', 'item', 'scan', 'verified'],
   receipts: ['id', 'year', 'month', 'date', 'division', 'range', 'depositor', 'activity', 'mode', 'receiptNo', 'fin', 'remarks', 'revenueItemId', 'verified'],
   cheques: ['id', 'year', 'month', 'division', 'chequeNo', 'date', 'amount', 'reimbursement', 'schemeReimb', 'proceeding', 'verified'],
   estimates: ['id', 'division', 'range', 'soNo', 'date', 'name', 'component', 'item', 'fsrNo', 'unitCost', 'qty', 'phy', 'fin', 'remarks', 'year', 'apoStatus', 'pccfNo', 'pccfDate', 'pccfLink', 'enteredBy', 'ref', 'copy', 'verified'],
@@ -719,7 +720,7 @@ function importInto(t, rows, mode) {
 /* ---------- CSV import that never adds the same entry twice ---------- */
 /* What makes two entries "the same" when the CSV row has no ID (or a different one). Receipts: same date, revenue item, amount
    and receipt no. Other modules: every column except these. */
-const IMP_IGNORE = ['id', 'circle', 'district', 'remarks', 'proceeding', 'apoId', 'estimateId', 'itemId', 'item', 'enteredBy', 'ref', 'copy', 'pccfLink', 'verified'];
+const IMP_IGNORE = ['id', 'circle', 'district', 'remarks', 'proceeding', 'apoId', 'estimateId', 'itemId', 'item', 'enteredBy', 'ref', 'copy', 'scan', 'pccfLink', 'verified'];
 /* Same value however the CSV, Excel or the Google Sheet writes it: 1,000.00 = 1000, 0012 = 12, extra spaces, capitals */
 function impNorm(t, k, v) {
   if (k === 'apoStatus' && !v) v = CFG.apoIn;   /* a file without this column means within the APO, as when it is read back from the sheet */
@@ -975,6 +976,8 @@ const state = k => ST[k] || (ST[k] = { q: '', f: MODS[k]?.filters?.includes('yea
 /* Year lists: the running financial year first, then the others, latest first */
 const fyFirst = (list = fyList()) => { const cur = fyOf(todayISO()); return uniq([cur, ...list.slice().sort().reverse()]); };
 
+/* Opens the scan kept in Google Drive */
+const scanLink = r => /^https:/i.test(r.scan || '') ? ` <a href="${esc(r.scan)}" target="_blank" rel="noopener" title="Open the scanned voucher">📄</a>` : '';
 const MODS = {
   apo: {
     title: 'Action Plan of Operations (APO)', nav: 'APO', n: '1',
@@ -1013,7 +1016,7 @@ const MODS = {
       { k: 'work', h: 'Name of the work', cls: 'wrap' },
       { k: 'item', h: 'Item of work', cls: 'wrap', render: r => esc(itemById(estById(r.estimateId), r.itemId)?.item || r.item || '') || '—' },
       { k: 'apoId', h: 'Linked to', render: r => { const e = estById(r.estimateId); if (e) return `<span class="badge ${isOutApo(e) ? 'warn' : 'ok'}" title="Estimate ${esc(e.id)} · ${esc(e.name)}${isOutApo(e) ? ' · Out of APO (PCCF approved)' : ''}">Est. ${esc(e.id)}${isOutApo(e) ? ' · PCCF' : ''}</span>`; return r.apoId && apoById(r.apoId) ? `<span class="badge ok" title="Linked to APO ${esc(r.apoId)}">APO ${esc(r.apoId)}</span>` : `<span class="badge bad">Not linked</span>`; } },
-      { k: 'soNo', h: 'SO No', cls: 'wrap' }, { k: 'voucherNo', h: 'Voucher No' },
+      { k: 'soNo', h: 'SO No', cls: 'wrap' }, { k: 'voucherNo', h: 'Voucher No', render: r => esc(r.voucherNo || '') + scanLink(r) },
       { k: 'voucherDate', h: 'Voucher date', date: 1 }, { k: 'qty', h: 'Qty', numc: 1 }, { k: 'fin', h: 'Amount (Fin)', money: 1, sum: 1 },
     ],
     defaults: () => { const s = state('expenditure').f; const ay = uniq(DB.apo.map(a => a.year)).sort(); const cur = fyOf(todayISO()); return { year: cur, division: s.division || myDiv(), month: monthOf(todayISO()), voucherDate: todayISO(), circle: CFG.circle }; },
@@ -1782,7 +1785,7 @@ function enteredHTML(list) {
   const e = list[0];
   return `<div class="notice bad entered"><b>Already entered.</b> SO No ${esc(e.soNo || '—')} · ${esc(e.work || '—')}
     <div class="table-wrap" style="margin-top:6px"><table class="data"><thead><tr><th class="nosort">ID</th><th class="nosort">Voucher No</th><th class="nosort">Voucher date</th><th class="nosort num">Amount</th><th class="nosort">Remarks</th></tr></thead>
-    <tbody>${list.slice(0, 5).map(x => `<tr><td>${esc(x.id)}</td><td>${esc(x.voucherNo || '—')}</td><td class="nowrap">${fmtDate(x.voucherDate) || '—'}</td><td class="num">${inr(x.fin)}</td><td>${esc(x.remarks || '—')}</td></tr>`).join('')}</tbody></table></div>${list.length > 5 ? `and ${list.length - 5} more` : ''}</div>`;
+    <tbody>${list.slice(0, 5).map(x => `<tr><td>${esc(x.id)}</td><td>${esc(x.voucherNo || '—')}${scanLink(x)}</td><td class="nowrap">${fmtDate(x.voucherDate) || '—'}</td><td class="num">${inr(x.fin)}</td><td>${esc(x.remarks || '—')}</td></tr>`).join('')}</tbody></table></div>${list.length > 5 ? `and ${list.length - 5} more` : ''}</div>`;
 }
 const SCAN_EXT = /\.(pdf|jpe?g|png|webp|gif|bmp|tiff?)$/i;
 /* Large photos are made smaller before sending, so reading is quicker */
@@ -1805,11 +1808,21 @@ async function readVoucher(file) {
   try { return (await callSheets(c.url, { method: 'POST', body: JSON.stringify({ action: 'ocrVoucher', token: c.token || '', session: AUTH.session, name: file.name, ...d }) })).text || ''; }
   catch (e) { if (e.message === 'Not allowed.') { const x = new Error('The Google Apps Script is an old version. The Admin needs to update it with the new Code.gs before vouchers can be read.'); x.stop = true; throw x; } throw e; }
 }
+/* Keeps the scan of a voucher in the Drive folder of its division and month. old = the same scan already sent, when only its voucher number changed */
+const scanMonth = date => monthYr(monthOf(date), fyOf(date));
+async function keepScan(file, es, date, vno, old) {
+  const c = syncCfg(), month = scanMonth(date), send = async more => {
+    try { return await callSheets(c.url, { method: 'POST', body: JSON.stringify({ action: 'voucherScan', token: c.token || '', session: AUTH?.session, division: es.division, month, voucherNo: vno, ...more }), signal: AbortSignal.timeout(120000) }); }
+    catch (e) { throw e.message === 'Not allowed.' ? new Error('The Google Apps Script is an old version. The Admin needs to update it with the new Code.gs.') : e; }
+  };
+  const j = await send(old && old.division === es.division && old.month === month ? { file: old.file } : await scanData(file));
+  return { url: j.url, file: j.file, vno, division: es.division, month };
+}
 function openVoucherScan() {
   const ests = () => estGroups().filter(isSanctioned).sort((a, b) => b.year.localeCompare(a.year) || a.division.localeCompare(b.division) || a.id - b.id);
   if (!ests().length) { modal('Upload scanned vouchers', `<div class="notice">No sanctioned estimates are entered yet. Each voucher is matched to an estimate by its SO No, so first add the estimates with their SO No on the <b>Estimates</b> page.</div>`, [{ label: 'Close' }, { label: 'Open Estimates', cls: 'primary', onClick: () => { location.hash = '#/estimates'; } }], 'sm'); return; }
-  const rows = []; let seq = 0, running = 0, saving = false, stopped = '';
-  const bg = modal('Upload scanned vouchers', `<div class="notice info"><b>Choose the scanned vouchers (PDF or photo), or a whole folder.</b> The SO No, estimate, item of work and amount are read from each scan and listed below. Nothing is saved until you press Save. One file should hold one voucher; for a file with more, press ＋ on its row.</div>
+  const rows = []; let seq = 0, running = 0, saving = false, sending = '', stopped = '';
+  const bg = modal('Upload scanned vouchers', `<div class="notice info"><b>Choose the scanned vouchers (PDF or photo), or a whole folder.</b> The SO No, estimate, item of work and amount are read from each scan and listed below. Nothing is saved until you press Save. One file should hold one voucher; for a file with more, press ＋ on its row. The scans of saved vouchers are kept in Google Drive.</div>
     <div class="actions" style="margin-bottom:12px;align-items:center"><label class="btn primary">Choose scans<input type="file" accept=".pdf,image/*" multiple data-files hidden></label><label class="btn">Choose a folder<input type="file" webkitdirectory multiple data-folder hidden></label>
       <label class="help" style="display:flex;align-items:center;gap:6px">Date for all <input type="date" data-alldate value="${todayISO()}" style="padding:6px 8px;border:1px solid var(--line);border-radius:6px"></label><span class="help" data-prog role="status"></span></div>
     <div class="table-wrap" data-list hidden style="max-height:60vh"><table class="data items vscan"><thead><tr><th class="nosort"><input type="checkbox" data-all aria-label="Tick all"></th><th class="nosort">Scan</th><th class="nosort w-est">Estimate (SO No) and item of work</th><th class="nosort">Voucher No</th><th class="nosort">Voucher date</th><th class="nosort num">Amount (₹)</th><th class="nosort"></th></tr></thead><tbody></tbody>
@@ -1887,7 +1900,8 @@ const D = x.dup;
     $('[data-total]', bg).textContent = inr(sumBy(pick, 'fin'));
     const ready = rows.filter(x => !(x.st === 'wait' || x.st === 'read')); const all = $('[data-all]', bg);
     all.checked = !!ready.length && ready.every(x => x.pick); all.indeterminate = !all.checked && pick.length > 0;
-    $('[data-prog]', bg).textContent = saving ? 'Checking the latest Google Sheet data…' : left ? `Reading ${rows.length - left + 1} of ${rows.length}…` : '';
+    $('[data-prog]', bg).textContent = sending || (saving ? 'Checking the latest Google Sheet data…' : left ? `Reading ${rows.length - left + 1} of ${rows.length}…` : '');
+    tb.inert = saving; $$('header .x, footer .btn:not(.primary), .actions input, [data-all]', bg).forEach(b => { b.disabled = !!sending; });
     btn.disabled = saving || !pick.length || !!bad;
     btn.textContent = pick.length ? `Save ${pick.length} voucher${pick.length > 1 ? 's' : ''}` : 'Save';
   }
@@ -1935,22 +1949,53 @@ const D = x.dup;
     if ('rm' in b.dataset) { rows.splice(rows.indexOf(x), 1); b.closest('tr').remove(); if (!rows.some(r => r.url === x.url)) URL.revokeObjectURL(x.url); refresh(); }
     else if ('diff' in b.dataset) { x.okKey = x.dup.key; x.pick = true; refresh(); }
     else if ('retry' in b.dataset) { x.st = 'wait'; drawRow(x); refresh(); start(); }
-    else if ('copy' in b.dataset) { const y = { ...x, id: ++seq, fin: null, vno: '', vEdit: false, pick: false, bad: [], okKey: '' }; rows.splice(rows.indexOf(x) + 1, 0, y); drawRow(y); b.closest('tr').after($(`tr[data-id="${y.id}"]`, tb)); refresh(); }
+    else if ('copy' in b.dataset) { const y = { ...x, id: ++seq, fin: null, vno: '', vEdit: false, pick: false, bad: [], okKey: '', kept: null }; rows.splice(rows.indexOf(x) + 1, 0, y); drawRow(y); b.closest('tr').after($(`tr[data-id="${y.id}"]`, tb)); refresh(); }
   });
   /* The latest sheet data is loaded first, so record IDs and voucher numbers used on another computer are not repeated */
-  async function save() {
+  async function latest() {
+    const why = await freshPull(() => !bg.isConnected);
+    if (!bg.isConnected) return false;
+    if (why) { toast('Nothing was saved. The latest Google Sheet data could not be loaded: ' + why, true); return false; }
+    check(); const pick = rows.filter(x => x.pick);
+    if (pick.some(x => x.bad.length)) { toast('Nothing was saved. The records changed on another computer, so please check the rows marked in red.', true); return false; }
+    return pick.length > 0;
+  }
+  const kept = x => { const es = estById(x.est); return !!x.kept && x.kept.vno === x.vno && x.kept.division === es.division && x.kept.month === scanMonth(x.date); };
+  /* Scans go to Drive first, so each record is saved with the link to its scan. Returns why some could not be kept, or '' */
+  async function sendScans() {
+    const list = rows.filter(x => x.pick && !kept(x)); let n = 0, why = '';
+    for (const x of list) {
+      sending = `Saving scan ${++n} of ${list.length} in Google Drive…`; refresh();
+      try { x.kept = await keepScan(x.file, estById(x.est), x.date, x.vno, x.kept); } catch (e) { why = e.message; }
+      if (!bg.isConnected) return why;                  /* signed out meanwhile */
+      if (/old version|folder/i.test(why)) break;       /* the others would fail in the same way */
+    }
+    return why;
+  }
+  async function save(noScan) {
     if (saving) return; saving = true; refresh();
-    const why = await freshPull(() => !bg.isConnected); saving = false;
-    if (!bg.isConnected) return;
-    if (why) { refresh(); toast('Nothing was saved. The latest Google Sheet data could not be loaded: ' + why, true); return; }
-    refresh();
-    const pick = rows.filter(x => x.pick); if (!pick.length) return;
-    if (pick.some(x => x.bad.length)) { toast('Nothing was saved. The records changed on another computer, so please check the rows marked in red.', true); return; }
+    try {
+      if (!(await latest())) return;
+      if (!noScan && rows.some(x => x.pick && !kept(x))) {
+        const why = await sendScans(); sending = ''; refresh();
+        if (!bg.isConnected) return;
+        if (why) {
+          const n = rows.filter(x => x.pick && !kept(x)).length;
+          modal('Scans not saved in Google Drive', `<div class="notice bad">${n === 1 ? '1 scan' : `${n} scans`} could not be saved in Google Drive, so no voucher is entered yet.</div><p>Reason: ${esc(why)}</p>`, [{ label: 'Cancel' }, { label: 'Enter without scan', onClick: () => { save(true); } }, { label: 'Try again', cls: 'primary', onClick: () => { save(); } }], 'sm'); return;
+        }
+        if (!(await latest())) return;                  /* sending can take minutes: compare once more */
+        if (rows.some(x => x.pick && !kept(x))) { toast('Nothing was saved. Voucher numbers changed because of entries on another computer. Please check them and press Save again.', true); return; }
+      }
+      store();
+    } finally { saving = false; sending = ''; if (bg.isConnected) refresh(); }
+  }
+  function store() {
+    const pick = rows.filter(x => x.pick);
     let id = nextId('expenditure', START_ID.expenditure);
     const recs = pick.map(x => {
       const es = estById(x.est);
       const r = Object.fromEntries(FIELDS.expenditure.map(f => [f.k, f.t === 'num' || LINK_T.includes(f.t) ? null : '']));
-      Object.assign(r, { id: id++, year: es.year, division: es.division, range: es.range, estimateId: +es.id, itemId: +x.item, month: monthOf(x.date), soNo: es.soNo, voucherNo: x.vno, voucherDate: x.date, fin: num(x.fin), remarks: scanNote(x.file) });
+      Object.assign(r, { id: id++, year: es.year, division: es.division, range: es.range, estimateId: +es.id, itemId: +x.item, month: monthOf(x.date), soNo: es.soNo, voucherNo: x.vno, voucherDate: x.date, fin: num(x.fin), remarks: scanNote(x.file), scan: kept(x) ? x.kept.url : '' });
       MODS.expenditure.hook(r, 'save'); return r;
     });
     DB.expenditure.push(...recs); rows.splice(0, rows.length, ...rows.filter(x => !x.pick));
