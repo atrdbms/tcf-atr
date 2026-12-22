@@ -517,7 +517,13 @@ function saveDB() {
 }
 /* Compact column-wise format keeps 7,000+ receipts well inside the browser's storage limit */
 function packDB() { const tables = {}; TABLES.forEach(t => { const cols = uniq(FIELDS[t].map(f => f.k).concat(...DB[t].map(r => Object.keys(r)))); tables[t] = { cols, rows: DB[t].map(r => cols.map(c => r[c] ?? null)) }; }); return { v: 2, meta: DB.meta, tables }; }
-const nextId = (t, start) => Math.max(start || 0, ...DB[t].map(r => num(r.id))) + 1;
+/* A division login does not see the other divisions' records, so it numbers new ones in its own series (100001, 200001, …);
+   the logins for all divisions go on with the numbers below 100000. */
+const SERIES = 100000;
+function nextId(t, start) {
+  const base = SERIES * (AUTH?.division ? num(AUTH.series) : 0);
+  return Math.max(base || start || 0, ...DB[t].map(r => num(r.id)).filter(id => id >= base && id < base + SERIES)) + 1;
+}
 const START_ID = { activities: 1, revenueItems: 1, apo: 4000, expenditure: 2000, receipts: 1000, cheques: 3000, estimates: 5000 };
 
 /* Derived: spent per APO */
@@ -565,14 +571,21 @@ function fyList() {
   return [...s].sort();
 }
 const components = () => uniq(DB.activities.map(a => a.component)).sort();
-const divisions = () => uniq([...Object.keys(CFG.divisions), ...DB.apo.map(r => r.division), ...DB.revenueItems.map(r => r.division)]);
+/* The division this login is tied to; '' for the Admin and logins for all divisions. The Apps Script enforces it. */
+const myDiv = () => AUTH?.division || '';
+const canChange = t => !(myDiv() && t === 'activities');   /* the Activities list is shared by all divisions */
+/* Keeps only the records of the login's division */
+function scopeDB(d) { if (myDiv()) TABLES.forEach(t => { if (t !== 'activities') d[t] = d[t].filter(r => r.division === myDiv()); }); return d; }
+const divisions = () => myDiv() ? [myDiv()] : uniq([...Object.keys(CFG.divisions), ...DB.apo.map(r => r.division), ...DB.revenueItems.map(r => r.division)]);
 /* Estimates: components approved in the APO for a year and division, and the totals used for the excess check */
 const isOutApo = r => r.apoStatus === CFG.apoOut;
 const apoComps = (y, d) => uniq(DB.apo.filter(a => a.year === y && a.division === d).map(a => a.component)).sort();
 const apoCompAmount = (y, d, c) => DB.apo.filter(a => a.year === y && a.division === d && a.component === c).reduce((s, a) => s + num(a.fin), 0);
 const estCompAmount = (y, d, c, exceptId) => DB.estimates.filter(e => e.year === y && e.division === d && e.component === c && !isOutApo(e) && refOf(e) !== +exceptId).reduce((s, e) => s + num(e.fin), 0);
 /* Cheques can also be issued to "Self" (by the Foundation itself), besides the divisions */
-const chequeDivs = () => uniq([...divisions(), 'Self', ...DB.cheques.map(c => c.division)]);
+const chequeDivs = () => myDiv() ? [myDiv()] : uniq([...divisions(), 'Self', ...DB.cheques.map(c => c.division)]);
+const allRanges = () => uniq(Object.keys(CFG.divisions).filter(d => !myDiv() || d === myDiv()).flatMap(rangesOf));
+const allOpt = label => myDiv() ? '' : `<option value="">${label}</option>`;   /* first choice of the division lists */
 const rangesOf = d => uniq([...(CFG.divisions[d]?.ranges || []), ...DB.revenueItems.filter(r => r.division === d).map(r => r.range), ...DB.expenditure.filter(r => r.division === d).map(r => r.range)]);
 
 /* ======================= UI HELPERS ======================= */
@@ -720,6 +733,9 @@ function planImport(t, rows, fix, links = new Map()) {
   const { recs, missing, has } = rowsToRecords(t, rows);
   if (!recs.length) throw new Error('No data rows found.');
   /* fix: names corrected on the check screen, typed name -> right name */
+  /* A division login imports only its own rows; a row without a division counts as its own */
+  const other = [];
+  if (myDiv() && t !== 'activities') recs.forEach((r, i) => { if (!low(r.division)) r.division = myDiv(); else if (r.division !== myDiv()) other.push({ row: i + 1, r: { ...r } }); });
   const nc = nameChecker();
   if (fix) recs.forEach(r => ['component', 'activity'].forEach(f => { const k = nameKey(f, r, nc); if (fix.has(k)) r[f] = fix.get(k); }));
   const noId = new Set(recs.filter(r => r.id === null || isNaN(r.id))), typed = recs.map(r => ({ ...r }));   /* typed: as in the file, before links are filled in */
@@ -752,7 +768,7 @@ function planImport(t, rows, fix, links = new Map()) {
     else x.kind = inFile.has(x.key) ? 'twin' : 'new';
     inFile.add(x.key);
   });
-  return { t, rows, missing, has, out, noId, base: cur, fix, links, why };
+  return { t, rows, missing, has, out, noId, base: cur, fix, links, why, other };
 }
 /* A saved entry with the changes of its CSV row; columns that are not in the CSV keep their saved value */
 function mergeRow(plan, x) {
@@ -763,9 +779,10 @@ function mergeRow(plan, x) {
 }
 function commitImport(plan, pick) {
   const { t, noId } = plan, ids = new Set(DB[t].map(r => +r.id)), recs = [];
-  let next = Math.max(nextId(t, START_ID[t]), ...plan.out.filter(x => !noId.has(x.r)).map(x => num(x.r.id) + 1)), added = 0;
+  let next = Math.max(nextId(t, START_ID[t]), ...plan.out.filter(x => !noId.has(x.r)).map(x => num(x.r.id) + 1).filter(id => id <= SERIES)), added = 0;
   pick.forEach(x => {
-    if (noId.has(x.r) || ids.has(+x.r.id)) x.r.id = next++;
+    /* a division login cannot see whether another division has this ID */
+    if (noId.has(x.r) || ids.has(+x.r.id) || myDiv()) x.r.id = next++;
     if (t === 'estimates' && !x.r.apoStatus) x.r.apoStatus = CFG.apoIn;
     ids.add(+x.r.id); DB[t].push(x.r); recs.push(x.r); added++;
   });
@@ -962,7 +979,7 @@ const MODS = {
       { k: '_bal', h: 'Balance', money: 1, sum: 1, calc: r => num(r.fin) - (spentMap().get(+r.id) || 0), signed: 1 },
       { k: '_util', h: 'Utilisation', calc: r => num(r.fin) ? (spentMap().get(+r.id) || 0) / num(r.fin) : 0, render: r => utilCell(spentMap().get(+r.id) || 0, num(r.fin)) },
     ],
-    defaults: () => ({ year: fyOf(todayISO()), circle: CFG.circle, division: state('apo').f.division || '', unit: 'No' }),
+    defaults: () => ({ year: fyOf(todayISO()), circle: CFG.circle, division: state('apo').f.division || myDiv(), unit: 'No' }),
     hook(r, ch) {
       if (ch === 'division') r.district = CFG.divisions[r.division]?.district || r.district || '';
       if (ch === 'component') r.activity = '';
@@ -988,7 +1005,7 @@ const MODS = {
       { k: 'soNo', h: 'SO No', cls: 'wrap' }, { k: 'voucherNo', h: 'Voucher No' },
       { k: 'voucherDate', h: 'Voucher date', date: 1 }, { k: 'qty', h: 'Qty', numc: 1 }, { k: 'fin', h: 'Amount (Fin)', money: 1, sum: 1 },
     ],
-    defaults: () => { const s = state('expenditure').f; const ay = uniq(DB.apo.map(a => a.year)).sort(); const cur = fyOf(todayISO()); return { year: cur, division: s.division || '', month: monthOf(todayISO()), voucherDate: todayISO(), circle: CFG.circle }; },
+    defaults: () => { const s = state('expenditure').f; const ay = uniq(DB.apo.map(a => a.year)).sort(); const cur = fyOf(todayISO()); return { year: cur, division: s.division || myDiv(), month: monthOf(todayISO()), voucherDate: todayISO(), circle: CFG.circle }; },
     hook(r, ch) {
       if (ch === 'division' || ch === 'year') { const a = apoById(r.apoId); if (!a || a.division !== r.division || a.year !== r.year) r.apoId = null; const es = estById(r.estimateId); if (!es || es.division !== r.division || es.year !== r.year) r.estimateId = null; if (!rangesOf(r.division).includes(r.range)) r.range = ''; }
       if (ch === 'voucherDate' && r.voucherDate) { r.month = monthOf(r.voucherDate); }
@@ -1057,7 +1074,7 @@ const MODS = {
       { k: 'schemeReimb', h: 'Scheme-Reimb' },
       { k: 'proceeding', h: 'Proceeding', render: r => !r.proceeding ? '<span class="badge warn">Missing</span>' : /^https?:/i.test(r.proceeding) ? `<a href="${esc(r.proceeding)}" target="_blank" rel="noopener">Open</a>` : `<span title="${esc(r.proceeding)}">${esc(r.proceeding.split('/').pop())}</span>` },
     ],
-    defaults: () => { const d = todayISO(); return { date: d, year: fyOf(d), month: monthOf(d), reimbursement: false }; },
+    defaults: () => { const d = todayISO(); return { date: d, year: fyOf(d), month: monthOf(d), division: myDiv(), reimbursement: false }; },
     hook(r, ch) { if (ch === 'date' && r.date) { r.year = fyOf(r.date); r.month = monthOf(r.date); } },
     validate(r) { const dup = DB.cheques.find(c => c.chequeNo === r.chequeNo && +c.id !== +r.id); if (dup) return `Note: cheque no. ${r.chequeNo} is also used by record ${dup.id}.`; },
     softValidate: true,
@@ -1083,7 +1100,7 @@ const MODS = {
     rows: () => estGroups(),
     find: id => estById(id),
     del(g) { DB.estimates = DB.estimates.filter(e => refOf(e) !== +g.id); return g.rows.map(x => ({ t: 'estimates', id: x.id, del: true, headers: [], row: [] })); },
-    defaults: () => { const s = state('estimates').f; const d = todayISO(); return { date: d, year: fyOf(d), division: s.division || '', apoStatus: CFG.apoIn }; },
+    defaults: () => { const s = state('estimates').f; const d = todayISO(); return { date: d, year: fyOf(d), division: s.division || myDiv(), apoStatus: CFG.apoIn }; },
     hook(r, ch) {
       if (r.date) r.year = fyOf(r.date);
       if (!r.apoStatus) r.apoStatus = CFG.apoIn;
@@ -1124,7 +1141,7 @@ const MODS = {
     cols: [{ k: 'id', h: 'ID No' }, { k: 'division', h: 'Division' }, { k: 'range', h: 'Range' }, { k: 'activity', h: 'Revenue item' },
       { k: '_n', h: 'Receipts', numc: 1, calc: r => DB.receipts.filter(x => +x.revenueItemId === +r.id).length },
       { k: '_t', h: 'Total received', money: 1, sum: 1, calc: r => DB.receipts.reduce((s, x) => s + (+x.revenueItemId === +r.id ? num(x.fin) : 0), 0) }],
-    defaults: () => ({}),
+    defaults: () => ({ division: myDiv() }),
     hook(r, ch) { if (ch === 'division' && !rangesOf(r.division).includes(r.range)) r.range = ''; },
     canDelete(r) { const n = DB.receipts.filter(x => +x.revenueItemId === +r.id).length; return n ? `${n} receipt(s) use this revenue item, so it can't be deleted. You can rename it instead.` : null; },
     onRename(old, r) { const ch = []; if (old.activity === r.activity && old.division === r.division && old.range === r.range) return ch; DB.receipts.forEach(x => { if (+x.revenueItemId === +r.id) { x.activity = r.activity; x.division = r.division; x.range = r.range; ch.push(['receipts', x]); } }); return ch; },
@@ -1135,7 +1152,7 @@ const MODS = {
 const FILTER_DEF = {
   year: { label: 'Financial year', opts: () => fyFirst(), test: (r, v) => r.year === v },
   division: { label: 'Division', opts: () => divisions(), test: (r, v) => r.division === v },
-  range: { label: 'Range', opts: s => s.f.division ? rangesOf(s.f.division) : uniq(Object.keys(CFG.divisions).flatMap(rangesOf)), test: (r, v) => r.range === v },
+  range: { label: 'Range', opts: s => s.f.division ? rangesOf(s.f.division) : allRanges(), test: (r, v) => r.range === v },
   component: { label: 'Component', opts: () => components(), test: (r, v) => r.component === v },
   activity: { label: 'Activity', opts: s => uniq(DB.activities.filter(a => !s.f.component || a.component === s.f.component).map(a => a.activity)).sort(), test: (r, v) => r.activity === v },
   names: { label: 'Spelling', opts: () => { const iss = nameIssues('expenditure', DB.expenditure); return ['Not in master list', ...uniq(iss.map(issueLabel))]; },
@@ -1165,7 +1182,7 @@ function filterBar(key) {
   const m = MODS[key], s = state(key);
   return `<div class="filters" data-fkey="${key}">
     <label class="search">Search<input type="search" data-q value="${esc(s.q)}" placeholder="Search ${esc(m.search.slice(0, 3).map(k => (FIELDS[key].find(f => f.k === k)?.label || FIELDS[key].find(f => f.k === k)?.h || k)).join(', ').toLowerCase())}…"></label>
-    ${m.filters.map(k => `<label>${FILTER_DEF[k].label}<select data-f="${k}"><option value="">All</option>${FILTER_DEF[k].opts(s).map(o => opt(o, s.f[k])).join('')}</select></label>`).join('')}
+    ${m.filters.filter(k => !(myDiv() && (k === 'division' || k === 'chqdiv'))).map(k => `<label>${FILTER_DEF[k].label}<select data-f="${k}"><option value="">All</option>${FILTER_DEF[k].opts(s).map(o => opt(o, s.f[k])).join('')}</select></label>`).join('')}
     <span class="spacer"></span>
     ${Object.values(s.f).some(Boolean) || s.q ? `<button class="btn small" data-clear>Clear filters</button>` : ''}
   </div>`;
@@ -1197,7 +1214,7 @@ function tableHTML(key, rows, opts = {}) {
   const firstSum = sums.findIndex(x => x !== null);
   return `<div class="table-wrap" style="max-height:${opts.maxH || '68vh'}"><table class="data">
     <thead><tr>${m.cols.map(c => `<th class="${c.money || c.numc ? 'num' : ''}" data-sort="${c.k}" aria-sort="${s.sort?.k === c.k ? (s.sort.dir > 0 ? 'ascending' : 'descending') : 'none'}">${esc(c.h)}<span class="arr">${s.sort?.k === c.k ? (s.sort.dir > 0 ? '▲' : '▼') : '↕'}</span></th>`).join('')}<th class="nosort act"><span class="sr-only">Actions</span></th></tr></thead>
-    <tbody>${pageRows.length ? pageRows.map(r => `<tr>${m.cols.map(c => cell(c, r)).join('')}<td class="act"><button class="btn small" data-edit="${esc(r.id)}">Edit</button> ${key === 'revenueItems' && can('del') ? `<button class="btn small" data-merge="${esc(r.id)}" title="Move all receipts of this item to another item and remove this one">Merge into…</button> ` : ''}${can('del') ? `<button class="btn small danger" data-del="${esc(r.id)}" aria-label="Delete record ${esc(r.id)}">✕</button>` : ''}</td></tr>`).join('') : `<tr><td colspan="${m.cols.length + 1}" class="empty">No records match these filters.</td></tr>`}</tbody>
+    <tbody>${pageRows.length ? pageRows.map(r => `<tr>${m.cols.map(c => cell(c, r)).join('')}<td class="act">${canChange(key) ? `<button class="btn small" data-edit="${esc(r.id)}">Edit</button> ` : ''}${key === 'revenueItems' && can('del') ? `<button class="btn small" data-merge="${esc(r.id)}" title="Move all receipts of this item to another item and remove this one">Merge into…</button> ` : ''}${can('del') && canChange(key) ? `<button class="btn small danger" data-del="${esc(r.id)}" aria-label="Delete record ${esc(r.id)}">✕</button>` : ''}</td></tr>`).join('') : `<tr><td colspan="${m.cols.length + 1}" class="empty">No records match these filters.</td></tr>`}</tbody>
     ${firstSum >= 0 && total ? `<tfoot><tr>${m.cols.map((c, i) => i === 0 ? `<td colspan="1">Total (${nf0.format(total)} rec.)</td>` : sums[i] !== null ? `<td class="num${c.signed && sums[i] < 0 ? ' neg' : ''}">${inr(sums[i])}</td>` : '<td></td>').join('')}<td></td></tr></tfoot>` : ''}
   </table></div>
   ${opts.all ? '' : `<div class="pager"><span>Showing ${total ? (s.page - 1) * CFG.pageSize + 1 : 0}–${Math.min(total, s.page * CFG.pageSize)} of ${nf0.format(total)} records</span>
@@ -1492,6 +1509,7 @@ function openEstimateForm(g) {
       const res = await readEstimateCopy(file); msg.textContent = '';
       if (!res) return;
       const P = parseEstimateText(res.text || '');
+      if (myDiv() && P.division && P.division !== myDiv()) { modal('Other division', `<div class="notice bad"><b>This estimate is of ${esc(P.division)} division.</b> Your login is for ${esc(myDiv())} division only, so the form was not filled.</div>`, [{ label: 'OK', cls: 'primary' }], 'sm'); return; }
       r.copy = res.url || r.copy;
       if (P.name) r.name = P.name;
       if (P.division) { r.division = P.division; m.hook(r, 'division'); }
@@ -1534,7 +1552,7 @@ function openEstimateForm(g) {
     const wrn = m.warn(r);
     if (wrn && !warnOk) { modal('Component exceeded', wrn, [{ label: 'Go back' }, { label: 'Save anyway', cls: 'danger', onClick: () => { warnOk = true; if (save() !== false) bg.remove(); } }], 'sm'); return false; }
     const ref = +r.id; const old = g ? g.rows : [];
-    let nid = Math.max(nextId(t, START_ID[t]), ref + 1);
+    let nid = g ? nextId(t, START_ID[t]) : Math.max(nextId(t, START_ID[t]), ref + 1);
     const head = Object.fromEntries(EST_HEAD.filter(k => k !== 'id').map(k => [k, r[k] ?? '']));
     const rows = items.map((it, i) => ({ ...head, id: it.rid ?? (i === 0 && !g ? ref : nid++), ref, copy: r.copy || '', item: String(it.item).trim(), fsrNo: it.fsrNo ?? '', qty: it.qty === '' ? null : it.qty, unitCost: it.unitCost === '' ? null : it.unitCost, phy: it.phy ?? '', fin: num(it.fin), enteredBy: AUTH ? AUTH.name || AUTH.user : '' }));
     if (!g && rows.length && rows[0].id !== ref) rows[0].id = ref;
@@ -1826,7 +1844,7 @@ function parseEstimateText(text) {
   const all = lines.join(' ');
   const lw = all.toLowerCase();
   /* division and range: known names found in the heading */
-  const divs = divisions().slice().sort((a, b) => b.length - a.length);
+  const divs = uniq([...Object.keys(CFG.divisions), ...divisions()]).sort((a, b) => b.length - a.length);
   const dm = /of\s+([a-z ]+?)\s+division/i.exec(all);
   out.division = (dm && divs.find(d => low(dm[1]).includes(low(d)))) || divs.find(d => lw.includes(low(d) + ' division')) || '';
   const rm = /([a-z]+)\s*range/i.exec(all.replace(/range\s+([a-z]+)/i, '$1 range'));
@@ -1956,6 +1974,13 @@ function moduleImport(t) {
 }
 /* A file with rows that lack something needed is refused as a whole */
 function refuseFile(plan) {
+  if (plan.other.length) {
+    const n = plan.other.length;
+    modal('Other division in the file', `<div class="notice bad"><b>Your login is for ${esc(myDiv())} division only.</b> Nothing was imported.</div>
+      <p>${nf0.format(n)} of ${nf0.format(plan.out.length)} row${plan.out.length > 1 ? 's' : ''} in this file ${n > 1 ? 'are' : 'is'} of another division. Remove ${n > 1 ? 'them' : 'it'} from the file and import it again:</p>
+      <div class="table-wrap" style="max-height:260px"><table class="data"><thead><tr><th class="nosort">Entry in the file</th><th class="nosort">Division</th><th class="nosort">Range</th></tr></thead><tbody>${plan.other.slice(0, 200).map(w => `<tr><td>${w.row}</td><td class="neg">${esc(w.r.division)}</td><td>${esc(w.r.range) || '—'}</td></tr>`).join('')}</tbody></table></div>`, [{ label: 'OK', cls: 'primary' }]);
+    return true;
+  }
   const wrong = badRows(plan), need = IMP_NEED[plan.t];
   if (!wrong.length) return false;
   modal('Not correct entry', `<div class="notice bad"><b>Not correct entry, please import correct ${need.word}.</b> Nothing was imported.</div>
@@ -2242,7 +2267,7 @@ function estimateCompView() {
   setTimeout(() => { const root = $('#estcard'); if (!root) return; $$('[data-ef]', root).forEach(sel => sel.onchange = () => { s.f[sel.dataset.ef] = sel.value; render(); }); });
   return `<div class="card" id="estcard"><div class="filters">
       <label>Financial year<select data-ef="year">${fyFirst(years).map(y => opt(y, Y)).join('')}</select></label>
-      <label>Division<select data-ef="division"><option value="">All</option>${divisions().map(d => opt(d, s.f.division)).join('')}</select></label></div>
+      <label>Division<select data-ef="division">${allOpt('All')}${divisions().map(d => opt(d, s.f.division)).join('')}</select></label></div>
     <div class="table-wrap" style="max-height:70vh"><table class="data"><thead><tr><th class="nosort">Component</th><th class="nosort num">APO amount</th><th class="nosort num">Estimates within APO</th><th class="nosort num">Balance</th><th class="nosort">Status</th><th class="nosort num">Out of APO (PCCF)</th><th class="nosort num">Spent against estimates</th></tr></thead>
     <tbody>${body || '<tr><td colspan="7" class="empty">No APO or estimates for this selection.</td></tr>'}</tbody>
     <tfoot><tr><td>Total</td><td class="num">${inr(gA)}</td><td class="num">${inr(gE)}</td><td class="num${gA - gE < 0 ? ' neg' : ''}">${inr(gA - gE)}</td><td>${utilCell(gE, gA)}</td><td class="num">${inr(gO)}</td><td class="num">${inr(gS)}</td></tr></tfoot></table></div></div>`;
@@ -2267,7 +2292,7 @@ function balanceView() {
   });
   return `<div class="card" id="balcard"><div class="filters">
       <label>Financial year<select data-bf="year">${fyFirst(years).map(y => opt(y, s.f.year)).join('')}</select></label>
-      <label>Division<select data-bf="division"><option value="">All</option>${divisions().map(d => opt(d, s.f.division)).join('')}</select></label>
+      <label>Division<select data-bf="division">${allOpt('All')}${divisions().map(d => opt(d, s.f.division)).join('')}</select></label>
       <label>Component<select data-bf="component"><option value="">All</option>${components().map(d => opt(d, s.f.component)).join('')}</select></label></div>
     <div class="table-wrap" style="max-height:70vh"><table class="data"><thead><tr><th class="nosort">APO ID</th><th class="nosort">Division</th><th class="nosort">Activity</th><th class="nosort">Name of the work</th><th class="nosort num">APO amount</th><th class="nosort num">Spent</th><th class="nosort num">Balance</th><th class="nosort">Utilisation</th></tr></thead>
     <tbody>${body || '<tr><td colspan="8" class="empty">No APO works for this selection.</td></tr>'}</tbody>
@@ -2289,6 +2314,7 @@ function pageDashboard() {
   /* Default year = latest APO year; picked again once the data has loaded after sign-in */
   /* Opens on the running financial year (April to March); can be changed */
   if (s.f.year === undefined) s.f.year = fyOf(todayISO());
+  if (myDiv()) s.f.division = myDiv();
   const Y = s.f.year, D = s.f.division;
   let fi = CFG.months.indexOf(s.f.from || 'April'), ti = CFG.months.indexOf(s.f.to || 'March');
   if (fi < 0) fi = 0; if (ti < 0) ti = 11; if (ti < fi) ti = fi;
@@ -2334,7 +2360,7 @@ function pageDashboard() {
     <label>Financial year<select data-df="year"><option value="">All years</option>${fyFirst(ys).map(y => opt(y, Y)).join('')}</select></label>
     <label>From month<select data-df="from">${CFG.months.map(m => opt(m, Fm)).join('')}</select></label>
     <label>To month<select data-df="to">${CFG.months.map(m => opt(m, Tm)).join('')}</select></label>
-    <label>Division<select data-df="division"><option value="">All divisions</option>${divisions().map(d => opt(d, D)).join('')}</select></label>
+    <label>Division<select data-df="division">${allOpt('All divisions')}${divisions().map(d => opt(d, D)).join('')}</select></label>
     <span class="spacer"></span><span class="hint" style="margin:0">Data saved in this browser · last change ${DB.meta.savedAt ? new Date(DB.meta.savedAt).toLocaleString('en-IN') : 'not loaded yet'}</span></div></div>
   <div class="kpis">
     <div class="kpi"><div class="lbl">APO planned</div><div class="val" title="${inr(P)}">${inrShort(P)}</div><div class="sub">${nf0.format(apo.length)} works${M ? ' · full-year plan' : ''} · <a href="#/apo">open APO</a></div></div>
@@ -2372,12 +2398,13 @@ function pageMasters() {
   const main = $('#main');
   const draw = (kf) => {
     const rows = filtered(tab, tab);
-    main.innerHTML = `<div class="page-head"><div><h2>Master lists</h2><p>Activities are used by APO and Expenditure. Revenue Items are used by Receipts. Renaming an entry here updates every record that uses it.</p></div>
-      <div class="actions"><button class="btn primary" data-new>＋ New ${tab === 'activities' ? 'activity' : 'revenue item'}</button><button class="btn" data-exp>Export CSV</button><button class="btn" data-imp>Import CSV</button></div></div>
+    main.innerHTML = `<div class="page-head"><div><h2>Master lists</h2><p>Activities are used by APO and Expenditure. Revenue Items are used by Receipts. Renaming an entry here updates every record that uses it.${canChange('activities') ? '' : ' The Activities list is shared by all divisions, so only a login for all divisions can change it.'}</p></div>
+      <div class="actions">${canChange(tab) ? `<button class="btn primary" data-new>＋ New ${tab === 'activities' ? 'activity' : 'revenue item'}</button>` : ''}<button class="btn" data-exp>Export CSV</button>${canChange(tab) ? '<button class="btn" data-imp>Import CSV</button>' : ''}</div></div>
       <div class="tabs"><button class="${tab === 'activities' ? 'on' : ''}" data-mt="activities">Activities (${DB.activities.length})</button><button class="${tab === 'revenueItems' ? 'on' : ''}" data-mt="revenueItems">Revenue Items (${DB.revenueItems.length})</button></div>
       <div class="card">${filterBar(tab)}${tableHTML(tab, rows)}</div>`;
     $$('[data-mt]', main).forEach(b => b.onclick = () => { ST.mTab = b.dataset.mt; pageMasters(); });
-    $('[data-new]', main).onclick = () => openForm(tab); $('[data-exp]', main).onclick = () => moduleExport(tab, tab); $('[data-imp]', main).onclick = () => moduleImport(tab);
+    if (canChange(tab)) { $('[data-new]', main).onclick = () => openForm(tab); $('[data-imp]', main).onclick = () => moduleImport(tab); }
+    $('[data-exp]', main).onclick = () => moduleExport(tab, tab);
     bindFilters(main, tab, k => draw(k)); bindTable(main, tab, tab, () => draw());
     if (kf) { const q = $('[data-q]', main); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
   };
@@ -2420,10 +2447,16 @@ async function autoPull(force) {
   if (!force && Date.now() - SYNC.lastPull < 120000) return;
   if (!(await flushQueue())) return;            /* never overwrite local changes that haven't reached the sheet */
   SYNC.busy = true; setSync('busy');
+  const me = AUTH;
   try {
     const j = await callSheets(c.url + (c.url.includes('?') ? '&' : '?') + 'action=pull&token=' + encodeURIComponent(c.token || '') + '&session=' + encodeURIComponent(AUTH.session), { signal: AbortSignal.timeout(120000) });
+    /* signed out, or another user signed in, while loading: these records are not theirs */
+    if (AUTH !== me) { SYNC.busy = false; if (AUTH) autoPull(true); return; }
     if (queue().length) { SYNC.busy = false; return; }
-    ['activities', 'revenueItems', 'apo', 'expenditure', 'receipts', 'cheques'].forEach(t => { if (j.data[t] && j.data[t].length) importInto(t, j.data[t], 'replace'); });
+    ['activities', 'revenueItems', 'apo', 'expenditure', 'receipts', 'cheques'].forEach(t => {
+      if (myDiv() && j.data[t] && j.data[t].length < 2) DB[t] = [];   /* nothing entered for this division yet */
+      else if (j.data[t] && j.data[t].length) importInto(t, j.data[t], 'replace');
+    });
     /* Estimates may be empty (header row only): the sheet is the source of truth */
     if (j.data.estimates) { if (j.data.estimates.length > 1) importInto('estimates', j.data.estimates, 'replace'); else DB.estimates = []; }
     DB.meta.source = 'Google Sheets (live)'; SYNC.lastPull = Date.now(); saveDB();
@@ -2451,7 +2484,7 @@ function pageData() {
       </div>
   </div>`;
   $('#bk').onclick = () => download(`TCF_ATR_backup_${todayISO()}.json`, JSON.stringify({ app: 'TCF-ATR', version: 1, exportedAt: new Date().toISOString(), db: DB }), 'application/json');
-  if ($('#rs')) $('#rs').onchange = e => { const f = e.target.files[0]; if (!f) return; f.text().then(txt => { try { const j = JSON.parse(txt); const d = j.db || j; if (d && Array.isArray(d.cheques) && !Array.isArray(d.estimates)) d.estimates = []; if (!TABLES.every(t => Array.isArray(d[t]))) throw new Error('Not a TCF backup file'); confirmBox('Restore backup?', `This replaces all records in this browser with the backup from ${esc(j.exportedAt || 'the file')}.`, 'Restore', () => { DB = d; DB.meta = DB.meta || {}; saveDB(); render(); toast('Backup restored.'); }); } catch (er) { toast('Restore failed: ' + er.message, true); } }); };
+  if ($('#rs')) $('#rs').onchange = e => { const f = e.target.files[0]; if (!f) return; f.text().then(txt => { try { const j = JSON.parse(txt); const d = j.db || j; if (d && Array.isArray(d.cheques) && !Array.isArray(d.estimates)) d.estimates = []; if (!TABLES.every(t => Array.isArray(d[t]))) throw new Error('Not a TCF backup file'); confirmBox('Restore backup?', `This replaces all records in this browser with the backup from ${esc(j.exportedAt || 'the file')}.`, 'Restore', () => { DB = scopeDB(d); DB.meta = DB.meta || {}; saveDB(); render(); toast('Backup restored.'); }); } catch (er) { toast('Restore failed: ' + er.message, true); } }); };
   $$('[data-csv]').forEach(b => b.onclick = () => download(`TCF_${SHEET_TABS[b.dataset.csv].replace(/\s+/g, '_')}_${todayISO()}.csv`, '﻿' + toCSV(exportRows(b.dataset.csv, DB[b.dataset.csv], false))));
 }
 
@@ -2635,6 +2668,7 @@ function pageReports() {
   const s = state('reports'); const F = s.f;
   if (!s.rep) s.rep = 'consolidated';
   if (F.year === undefined) F.year = fyOf(todayISO());
+  if (myDiv()) F.division = myDiv();
   const rep = REPORTS.find(r => r.id === s.rep);
   const has = k => rep.f.includes(k);
   const S = buildReport(rep.id, F);
@@ -2644,8 +2678,8 @@ function pageReports() {
     <label style="flex:1 1 320px">Report<select data-rep style="max-width:none;width:100%">${REPORTS.map(r => opt(r.id, s.rep, r.name)).join('')}</select></label>
     ${sel('year', 'Financial year', fyFirst(), 'All years')}
     ${rep.id !== 'apo' ? sel('from', 'From month', CFG.months, null) + sel('to', 'To month', CFG.months, null) : ''}
-    ${sel('division', 'Division', rep.id === 'chqReg' ? chequeDivs() : divisions())}
-    ${has('range') ? sel('range', 'Range', F.division ? rangesOf(F.division) : uniq(Object.keys(CFG.divisions).flatMap(rangesOf))) : ''}
+    ${sel('division', 'Division', rep.id === 'chqReg' ? chequeDivs() : divisions(), myDiv() ? null : 'All')}
+    ${has('range') ? sel('range', 'Range', F.division ? rangesOf(F.division) : allRanges()) : ''}
     ${has('component') ? sel('component', 'Component', components()) : ''}
     ${has('revitem') ? sel('revitem', 'Revenue item', uniq(DB.receipts.filter(r => (!F.year || r.year === F.year) && (!F.division || r.division === F.division) && (!F.range || r.range === F.range)).map(r => r.activity)).sort()) : ''}
     ${has('mode') ? sel('mode', 'Mode', uniq([...CFG.modes, ...DB.receipts.map(r => r.mode)])) : ''}
@@ -2679,7 +2713,7 @@ function applyAuth() {
   document.body.classList.toggle('locked', !AUTH);
   $('#login').hidden = !!AUTH;
   const w = $('#whoami');
-  if (AUTH) { w.hidden = false; w.innerHTML = `${esc(AUTH.name || AUTH.user)} · ${esc(CFG.roles[AUTH.role] || AUTH.role)}<button type="button" id="signOut">Sign out</button>`; $('#signOut').onclick = () => signOut(); }
+  if (AUTH) { w.hidden = false; w.innerHTML = `${esc(AUTH.name || AUTH.user)} · ${esc(CFG.roles[AUTH.role] || AUTH.role)}${myDiv() ? ` · <b>${esc(myDiv())} division</b>` : ''}<button type="button" id="signOut">Sign out</button>`; $('#signOut').onclick = () => signOut(); }
   else { w.hidden = true; setTimeout(() => $('#login [name=user]')?.focus()); }
   $$('[data-adminonly]').forEach(a => a.hidden = !can('users'));
 }
@@ -2692,7 +2726,12 @@ async function doLogin() {
   try {
     const j = await callSheets(c.url, { method: 'POST', body: JSON.stringify({ action: 'login', user, pass }) });
     if (!j.session) throw new Error('The Google Apps Script is an old version. The Admin needs to update it with the new Code.gs before anyone can sign in.');
-    AUTH = { user: j.user, name: j.name, role: j.role, session: j.session, exp: j.exp };
+    /* changes of another user still waiting in this browser cannot be sent with a division login */
+    const wait = j.division ? queue().find(o => o.by && o.by !== j.user) : null;
+    if (wait) throw new Error(`This browser still has changes by “${wait.by}” that have not reached the Google Sheets. “${wait.by}” or the Admin must sign in here first.`);
+    AUTH = { user: j.user, name: j.name, role: j.role, division: j.division || '', series: j.series || 0, session: j.session, exp: j.exp };
+    Object.keys(ST).forEach(k => delete ST[k]);   /* filters of the last user */
+    scopeDB(DB); invalidate();
     localStorage.setItem(CFG.authKey, JSON.stringify(AUTH));
     f.pass.value = ''; applyAuth(); render(); autoPull(true); flushQueue();
   } catch (e) {
@@ -2724,31 +2763,33 @@ async function usersCall(body) { const c = syncCfg(); return callSheets(c.url, {
 function pageUsers() {
   const main = $('#main');
   if (!can('users')) { main.innerHTML = `<div class="page-head"><div><h2>Users &amp; logins</h2></div></div><div class="notice bad">Only the Admin can manage users.</div>`; return; }
-  main.innerHTML = `<div class="page-head"><div><h2>Users &amp; logins</h2><p>Create logins for staff. <b>Data entry</b> users can add and edit records. <b>Technical (records verify)</b> users can add, edit and delete records. Only the Admin can create or remove users.</p></div>
+  main.innerHTML = `<div class="page-head"><div><h2>Users &amp; logins</h2><p>Create logins for staff. <b>Data entry</b> users can add and edit records. <b>Technical (records verify)</b> users can add, edit and delete records. A login can be for all divisions or for <b>one division</b>, which then sees and enters only that division’s records and reports. Only the Admin can create or remove users.</p></div>
     <div class="actions"><button class="btn primary" id="uNew">＋ New user</button></div></div><div class="card" id="uCard"><p class="hint">Loading users…</p></div>`;
-  $('#uNew').onclick = () => userForm();
+  let divs = null;   /* null: the Apps Script does not know divisions yet */
+  $('#uNew').onclick = () => userForm(null, divs);
   usersCall({ action: 'users' }).then(j => {
-    const rows = j.users || [];
-    $('#uCard').innerHTML = `<div class="table-wrap"><table class="data"><thead><tr><th class="nosort">User name</th><th class="nosort">Name</th><th class="nosort">Role</th><th class="nosort">Created</th><th class="nosort act"><span class="sr-only">Actions</span></th></tr></thead><tbody>
-      <tr><td>${esc(j.admin)}</td><td>Admin</td><td>${esc(CFG.roles.admin)}</td><td class="hint">Set in the Apps Script</td><td></td></tr>
-      ${rows.map(u => `<tr><td>${esc(u.user)}</td><td>${esc(u.name)}</td><td>${esc(CFG.roles[u.role] || u.role)}</td><td class="nowrap">${u.created ? fmtDate(u.created.slice(0, 10)) : ''}</td><td class="act"><button class="btn small" data-ued="${esc(u.user)}">Edit / reset password</button> <button class="btn small danger" data-udel="${esc(u.user)}">Remove</button></td></tr>`).join('')}
+    const rows = j.users || []; divs = j.divisions || null;
+    $('#uCard').innerHTML = `${divs ? '' : '<div class="notice bad"><b>Division logins are not on yet.</b> Paste the new Code.gs into the Google Apps Script and deploy a new version. Until then every login sees all divisions.</div>'}<div class="table-wrap"><table class="data"><thead><tr><th class="nosort">User name</th><th class="nosort">Name</th><th class="nosort">Role</th><th class="nosort">Division</th><th class="nosort">Created</th><th class="nosort act"><span class="sr-only">Actions</span></th></tr></thead><tbody>
+      <tr><td>${esc(j.admin)}</td><td>Admin</td><td>${esc(CFG.roles.admin)}</td><td>All divisions</td><td class="hint">Set in the Apps Script</td><td></td></tr>
+      ${rows.map(u => `<tr><td>${esc(u.user)}</td><td>${esc(u.name)}</td><td>${esc(CFG.roles[u.role] || u.role)}</td><td>${u.division ? `<b>${esc(u.division)}</b>` : 'All divisions'}</td><td class="nowrap">${u.created ? fmtDate(u.created.slice(0, 10)) : ''}</td><td class="act"><button class="btn small" data-ued="${esc(u.user)}">Edit / reset password</button> <button class="btn small danger" data-udel="${esc(u.user)}">Remove</button></td></tr>`).join('')}
       </tbody></table></div>${rows.length ? '' : '<p class="hint" style="margin-top:10px">No staff logins yet. Use “New user” to add Data entry and Technical logins.</p>'}`;
-    $$('[data-ued]').forEach(b => b.onclick = () => userForm(rows.find(u => u.user === b.dataset.ued)));
+    $$('[data-ued]').forEach(b => b.onclick = () => userForm(rows.find(u => u.user === b.dataset.ued), divs));
     $$('[data-udel]').forEach(b => b.onclick = () => confirmBox('Remove user?', `Remove the login <b>${esc(b.dataset.udel)}</b>? They will be signed out and can no longer sign in.`, 'Remove', () => { usersCall({ action: 'userDelete', user: b.dataset.udel }).then(() => { toast('User removed.'); pageUsers(); }).catch(e => toast(e.message, true)); }));
   }).catch(e => { $('#uCard').innerHTML = `<div class="notice bad">Could not load users: ${esc(e.message)}</div>`; });
 }
-function userForm(u) {
+function userForm(u, divs) {
   const roleOpts = ['dataentry', 'technical'].map(k => opt(k, u?.role || 'dataentry', CFG.roles[k])).join('');
   modal(u ? 'Edit user · ' + u.user : 'New user', `<form class="form" novalidate>
     <div class="f"><label for="u_user">User name <span class="req">*</span></label><input id="u_user" value="${esc(u?.user || '')}" ${u ? 'readonly' : ''} autocapitalize="off" spellcheck="false"><span class="help">Letters, numbers, dot, dash or underscore.</span></div>
     <div class="f"><label for="u_name">Full name</label><input id="u_name" value="${esc(u?.name || '')}"></div>
     <div class="f"><label for="u_role">Role <span class="req">*</span></label><select id="u_role">${roleOpts}</select></div>
+    ${divs ? `<div class="f"><label for="u_div">Division</label><select id="u_div"><option value="">All divisions</option>${divs.map(d => opt(d, u?.division || '')).join('')}</select><span class="help">${u ? 'After a change the user has to sign in again. The password stays the same.' : 'With one division, only its records and reports are shown and accepted.'}</span></div>` : ''}
     <div class="f"><label for="u_pass">${u ? 'New password (leave blank to keep)' : 'Password <span class="req">*</span>'}</label><input id="u_pass" type="text" autocomplete="new-password"><span class="help">At least 6 characters. Give it to the user privately.</span></div>
   </form>`, [{ label: 'Cancel' }, { label: u ? 'Save changes' : 'Create user', cls: 'primary', onClick: bg => {
     const user = $('#u_user', bg).value.trim().toLowerCase(), pass = $('#u_pass', bg).value;
     if (!/^[a-z0-9._-]{3,30}$/.test(user)) { toast('User name: 3 to 30 letters, numbers, dot, dash or underscore.', true); return false; }
     if ((!u || pass) && pass.length < 6) { toast('Password must be at least 6 characters.', true); return false; }
-    usersCall({ action: 'userSave', user, name: $('#u_name', bg).value.trim(), role: $('#u_role', bg).value, pass, isNew: !u })
+    usersCall({ action: 'userSave', user, name: $('#u_name', bg).value.trim(), role: $('#u_role', bg).value, division: $('#u_div', bg)?.value, pass, isNew: !u })
       .then(() => { toast(u ? 'User updated.' : 'User created.'); pageUsers(); }).catch(e => toast(e.message, true));
   } }]);
 }
