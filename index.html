@@ -221,7 +221,7 @@ table.items td{padding:4px}
 table.items input,table.items textarea{width:100%;font:inherit;font-size:13px;padding:5px 6px;border:1px solid var(--line);border-radius:5px;background:#fff;box-sizing:border-box}
 table.items textarea{min-height:34px;resize:vertical}
 table.items .w-item{min-width:240px}table.items .w-num{width:96px}table.items .w-sm{width:80px}
-table.vscan select{width:100%;font:inherit;font-size:13px;padding:5px 6px;border:1px solid var(--line);border-radius:5px;background:#fff}table.vscan .w-est{min-width:320px}table.vscan [data-k=vno],table.vscan [data-k=fin]{min-width:112px}table.vscan input[type=checkbox]{width:auto}table.vscan .v-file{min-width:120px;max-width:190px;overflow-wrap:anywhere}table.vscan .help{font-size:11.5px;color:var(--muted);margin-top:4px}
+table.vscan select{width:100%;font:inherit;font-size:13px;padding:5px 6px;border:1px solid var(--line);border-radius:5px;background:#fff}table.vscan .w-est{min-width:320px}table.vscan [data-k=vno],table.vscan [data-k=fin]{min-width:112px}table.vscan input[type=checkbox]{width:auto}table.vscan .v-file{min-width:120px;max-width:190px;overflow-wrap:anywhere}table.vimp select{display:block;width:100%;min-width:260px;max-width:420px;font:inherit;font-size:13px;padding:5px 6px;margin-top:4px;border:1px solid var(--line);border-radius:5px;background:#fff}table.vimp .help{font-size:11.5px;color:var(--muted)}table.vimp input[type=checkbox]{width:auto}table.vscan select+select{margin-top:4px}table.vscan .help{font-size:11.5px;color:var(--muted);margin-top:4px}
 nav.side a[hidden]{display:none!important}
 .login-box{background:var(--card);border-radius:var(--radius);box-shadow:var(--shadow);padding:24px 26px;width:100%;max-width:360px;display:flex;flex-direction:column;gap:10px;border-top:4px solid var(--gold)}
 .login-box h2{margin:0}
@@ -373,6 +373,8 @@ const FIELDS = {
     { k: 'year', h: 'Year', t: 'fy', req: 1, label: 'Financial year' },
     { k: 'division', h: 'Division', t: 'division', req: 1 },
     { k: 'estimateId', h: 'Estimate ID', t: 'estimate', label: 'Estimate (sanctioned)', full: 1, },
+    { k: 'itemId', h: 'Estimate Item ID', t: 'estitem', label: 'Item of work', full: 1, when: r => !!estById(r.estimateId), reqWhen: 1 },
+    { k: 'item', h: 'Item of work', aka: ['Item_of_work', 'Item'], t: 'hidden' },
     { k: 'apoId', h: 'APO ID', t: 'apo', label: 'APO work (older entry)', full: 1, when: r => !!r._legacy && !r.estimateId },
     { k: 'month', h: 'Month', t: 'month', req: 1 },
     { k: 'range', h: 'Range', t: 'range', req: 1 },
@@ -380,7 +382,7 @@ const FIELDS = {
     { k: 'district', h: 'District', t: 'hidden' },
     { k: 'component', h: 'Component', t: 'hidden' },
     { k: 'activity', h: 'Activity', t: 'hidden' },
-    { k: 'work', h: 'Name of the work', t: 'hidden' },
+    { k: 'work', h: 'Name of the work', aka: ['Name of the estimate', 'Estimate_Name', 'Estimate Name'], t: 'hidden' },
     { k: 'soNo', h: 'SO No', t: 'text', label: 'Sanction order (SO No)', full: 1 },
     { k: 'voucherNo', h: 'Voucher No', t: 'text' },
     { k: 'voucherDate', h: 'Voucher date', t: 'date' },
@@ -493,6 +495,8 @@ function parseFin(v, lakhsIfRs = true) { /* "Rs2.000" in APO sheet = lakhs */
 
 /* ======================= DATA STORE ======================= */
 const SEED = JSON.parse(document.getElementById('seed').textContent);
+/* Field types that hold the ID of another record */
+const LINK_T = ['apo', 'revitem', 'estimate', 'estitem'];
 const fromCols = t => !t || !t.rows ? [] : t.rows.map(r => Object.fromEntries(t.cols.map((c, i) => [c, r[i]])));
 const TABLES = ['activities', 'revenueItems', 'apo', 'expenditure', 'receipts', 'cheques', 'estimates'];
 let DB;
@@ -537,6 +541,22 @@ const estById = id => { if (id === null || id === undefined || id === '') return
 const isSanctioned = e => !!String(e?.soNo ?? '').trim();
 const expLinked = e => !!((e.estimateId && estById(e.estimateId)) || (e.apoId && apoById(e.apoId)));
 const estSpent = (id, exceptExpId) => DB.expenditure.reduce((s, x) => s + (+x.estimateId === +id && +x.id !== +exceptExpId ? num(x.fin) : 0), 0);
+/* Items of work of an estimate, and what is already spent on one. An entry made before items were asked for has no item:
+   it counts against the estimate total, and against the item only when the estimate has just one. */
+const itemById = (es, id) => (es && id !== null && id !== undefined && id !== '' && es.rows.find(x => +x.id === +id)) || null;
+const itemOfExp = (es, x) => itemById(es, x.itemId) || (es.rows.length === 1 ? es.rows[0] : null);
+const itemSpent = (es, it, exceptExpId) => DB.expenditure.reduce((s, x) => s + (+x.estimateId === +es.id && +x.id !== +exceptExpId && itemOfExp(es, x) === it ? num(x.fin) : 0), 0);
+const EXCESS = 'Excess expenditure, cannot enter the voucher';
+/* Does a voucher of this amount fit? spE and spI are the amounts already spent on the estimate and on the item.
+   Returns null when it fits, else what is exceeded, by how much, and the most that can still be entered. */
+function excessOf(es, it, fin, spE, spI) {
+  const over = [];
+  if (it && spI + num(fin) - num(it.fin) > 0.004) over.push({ what: 'Item of work', name: it.item, amt: num(it.fin), spent: spI, by: spI + num(fin) - num(it.fin) });
+  if (spE + num(fin) - num(es.fin) > 0.004) over.push({ what: 'Estimate', name: es.name, amt: num(es.fin), spent: spE, by: spE + num(fin) - num(es.fin) });
+  if (!over.length) return null;
+  const left = Math.max(0, Math.min(num(es.fin) - spE, it ? num(it.fin) - spI : Infinity));
+  return { over, left, by: Math.max(...over.map(o => o.by)), short: over.map(o => `${o.what} exceeded by ${inr(o.by)}`).join(', ') + `. Balance available ${inr(left)}` };
+}
 const revById = id => DB.revenueItems.find(a => +a.id === +id);
 function fyList() {
   const s = new Set(); ['apo', 'expenditure', 'receipts', 'cheques', 'estimates'].forEach(t => DB[t].forEach(r => r.year && s.add(r.year)));
@@ -609,7 +629,7 @@ function toSheetRow(t, r, forSheet, fs) {
 }
 /* Column order used for CSV / Google Sheets: the sheet's own order, extra link columns appended at the end */
 const SHEET_ORDER = {
-  expenditure: ['id', 'year', 'month', 'circle', 'district', 'division', 'range', 'component', 'activity', 'work', 'soNo', 'voucherNo', 'voucherDate', 'qty', 'fin', 'remarks', 'apoId', 'estimateId'],
+  expenditure: ['id', 'year', 'month', 'circle', 'district', 'division', 'range', 'component', 'activity', 'work', 'soNo', 'voucherNo', 'voucherDate', 'qty', 'fin', 'remarks', 'apoId', 'estimateId', 'itemId', 'item'],
   receipts: ['id', 'year', 'month', 'date', 'division', 'range', 'depositor', 'activity', 'mode', 'receiptNo', 'fin', 'remarks', 'revenueItemId'],
   cheques: ['id', 'year', 'month', 'division', 'chequeNo', 'date', 'amount', 'reimbursement', 'schemeReimb', 'proceeding'],
   estimates: ['id', 'division', 'range', 'soNo', 'date', 'name', 'component', 'item', 'fsrNo', 'unitCost', 'qty', 'phy', 'fin', 'remarks', 'year', 'apoStatus', 'pccfNo', 'pccfDate', 'pccfLink', 'enteredBy', 'ref', 'copy'],
@@ -621,13 +641,13 @@ function rowsToRecords(t, rows) {
   if (!rows.length) return { recs: [], missing: [], has: [] };
   const head = rows[0].map(h => low(h));
   const idx = {}; const missing = [];
-  FIELDS[t].forEach(f => { const names = [f.h, ...(f.aka || [])].map(low); const i = head.findIndex(h => names.includes(h)); if (i >= 0) idx[f.k] = i; else if (!['hidden', 'ro'].includes(f.t) && f.k !== 'apoId' && f.k !== 'estimateId' && f.k !== 'revenueItemId') missing.push(f.h); });
+  FIELDS[t].forEach(f => { const names = [f.h, ...(f.aka || [])].map(low); const i = head.findIndex(h => names.includes(h)); if (i >= 0) idx[f.k] = i; else if (!['hidden', 'ro'].includes(f.t) && f.k !== 'apoId' && !['estimateId', 'itemId', 'revenueItemId'].includes(f.k)) missing.push(f.h); });
   const recs = rows.slice(1).map(r => {
     const o = {};
     FIELDS[t].forEach(f => {
-      if (!(f.k in idx)) { o[f.k] = f.t === 'bool' ? false : (f.t === 'id' || f.t === 'apo' || f.t === 'revitem' || f.t === 'estimate' ? null : ''); return; }
+      if (!(f.k in idx)) { o[f.k] = f.t === 'bool' ? false : (f.t === 'id' || LINK_T.includes(f.t) ? null : ''); return; }
       let v = r[idx[f.k]]; v = v === undefined || v === null ? '' : (typeof v === 'string' ? v.trim() : v);
-      if (f.t === 'id' || f.t === 'apo' || f.t === 'revitem' || f.t === 'estimate') o[f.k] = v === '' ? null : parseInt(v, 10);
+      if (f.t === 'id' || LINK_T.includes(f.t)) o[f.k] = v === '' ? null : parseInt(v, 10);
       else if (f.t === 'money') o[f.k] = t === 'apo' && f.k === 'fin' ? parseFin(v, true) : parseFin(v, false);
       else if (f.t === 'num') o[f.k] = v === '' ? null : num(v);
       else if (f.t === 'date') o[f.k] = parseDate(v);
@@ -676,9 +696,10 @@ function importInto(t, rows, mode) {
 /* ---------- CSV import that never adds the same entry twice ---------- */
 /* What makes two entries "the same" when the CSV row has no ID (or a different one). Receipts: same date, revenue item, amount
    and receipt no. Other modules: every column except these. */
-const IMP_IGNORE = ['id', 'circle', 'district', 'remarks', 'proceeding', 'apoId', 'estimateId', 'enteredBy', 'ref', 'copy', 'pccfLink'];
+const IMP_IGNORE = ['id', 'circle', 'district', 'remarks', 'proceeding', 'apoId', 'estimateId', 'itemId', 'item', 'enteredBy', 'ref', 'copy', 'pccfLink'];
 /* Same value however the CSV, Excel or the Google Sheet writes it: 1,000.00 = 1000, 0012 = 12, extra spaces, capitals */
 function impNorm(t, k, v) {
+  if (k === 'apoStatus' && !v) v = CFG.apoIn;   /* a file without this column means within the APO, as when it is read back from the sheet */
   if (v === null || v === undefined) return '';
   if (t === 'apo' && k === 'fin') return String(Math.round(num(v) / 100)); /* the APO sheet keeps lakhs to 3 decimals */
   const s = low(v); return /^-?[\d,]+(\.\d+)?$/.test(s) ? String(num(s)) : s;
@@ -694,13 +715,14 @@ function impKey(t, r) {
 /* Compares the CSV with the saved records, without changing anything. Each row becomes one of:
    same (already saved, identical), change (same ID, different details), saved (no ID match, but the entry is already there),
    twin (repeated inside the file) or new. */
-function planImport(t, rows, fix) {
+function planImport(t, rows, fix, links = new Map()) {
   const { recs, missing, has } = rowsToRecords(t, rows);
   if (!recs.length) throw new Error('No data rows found.');
   /* fix: names corrected on the check screen, typed name -> right name */
   const nc = nameChecker();
   if (fix) recs.forEach(r => ['component', 'activity'].forEach(f => { const k = nameKey(f, r, nc); if (fix.has(k)) r[f] = fix.get(k); }));
   const noId = new Set(recs.filter(r => r.id === null || isNaN(r.id)));
+  const why = t === 'expenditure' ? linkVouchers(recs, links) : null;   /* before relink, which looks for an APO work only when there is no estimate */
   relink(t, recs);
   const cur = DB[t], byId = new Map(cur.map(r => [+r.id, r])), used = new Set(), seen = new Set();
   /* A misspelled name counts as the name it stands for, so a file is still recognised after its entries were corrected */
@@ -729,22 +751,120 @@ function planImport(t, rows, fix) {
     else x.kind = inFile.has(x.key) ? 'twin' : 'new';
     inFile.add(x.key);
   });
-  return { t, rows, missing, has, out, noId, base: cur, fix };
+  return { t, rows, missing, has, out, noId, base: cur, fix, links, why };
+}
+/* A saved entry with the changes of its CSV row; columns that are not in the CSV keep their saved value */
+function mergeRow(plan, x) {
+  const r = { ...x.old };
+  FIELDS[plan.t].forEach(f => { const v = x.r[f.k]; if (f.k !== 'id' && (plan.has.includes(f.k) || (v !== '' && v !== null && v !== undefined && v !== false))) r[f.k] = v; });
+  return r;
 }
 function commitImport(plan, pick) {
-  const { t, has, noId } = plan, ids = new Set(DB[t].map(r => +r.id)), recs = [];
+  const { t, noId } = plan, ids = new Set(DB[t].map(r => +r.id)), recs = [];
   let next = Math.max(nextId(t, START_ID[t]), ...plan.out.filter(x => !noId.has(x.r)).map(x => num(x.r.id) + 1)), added = 0, updated = 0;
   pick.forEach(x => {
     if (x.kind === 'change') {
-      const r = { ...x.old };
-      /* columns that are not in the CSV keep their saved value */
-      FIELDS[t].forEach(f => { const v = x.r[f.k]; if (f.k !== 'id' && (has.includes(f.k) || (v !== '' && v !== null && v !== undefined && v !== false))) r[f.k] = v; });
+      const r = mergeRow(plan, x);
       DB[t][DB[t].findIndex(o => +o.id === +r.id)] = r; recs.push(r); updated++; return;
     }
     if (noId.has(x.r) || ids.has(+x.r.id)) x.r.id = next++;
+    if (t === 'estimates' && !x.r.apoStatus) x.r.apoStatus = CFG.apoIn;
     ids.add(+x.r.id); DB[t].push(x.r); recs.push(x.r); added++;
   });
+  if (t === 'estimates') groupEstimates(pick.filter(x => x.kind !== 'change').map(x => x.r));
   return { added, updated, recs };
+}
+
+/* Imported rows with the same estimate name and SO No (in one division and year) are the items of work of one estimate */
+function groupEstimates(recs) {
+  const key = e => [e.division, e.year, low(e.soNo), compLetters(e.name)].join('|');
+  recs.forEach(r => {
+    if (r.ref && DB.estimates.some(e => +e.id === +r.ref && key(e) === key(r))) return;
+    const first = String(r.soNo || '').trim() && DB.estimates.find(e => key(e) === key(r));
+    r.ref = first && first !== r ? refOf(first) : +r.id;
+  });
+}
+/* What every row of a file must have; a file with a row that does not is refused. Depositor and receipt no may be empty in genuine receipts. */
+const hasText = k => r => !!String(r[k] ?? '').trim();
+const IMP_NEED = {
+  estimates: { word: 'estimate', cols: [['Name of the estimate', 'Estimate_Name', hasText('name')], ['SO No', 'SO_No', hasText('soNo')], ['Item of work', 'Item_of_work', hasText('item')]] },
+  receipts: { word: 'receipt', cols: [['Date', 'Date', hasText('date')], ['Revenue item from the master list', 'Activity', r => !!revById(r.revenueItemId)], ['Amount', 'Fin', r => num(r.fin) > 0]] },
+};
+/* Rows of the file that lack something needed: [{ row, r, miss }] */
+function badRows(plan) {
+  const need = IMP_NEED[plan.t]; if (!need) return [];
+  return plan.out.map((x, i) => {
+    if (x.kind !== 'new' && x.kind !== 'change') return null;
+    const r = x.kind === 'change' ? mergeRow(plan, x) : x.r;
+    /* what the saved entry does not have either (such as an estimate still waiting for its SO No) does not stop an update */
+    const miss = need.cols.filter(([, , ok]) => !ok(r) && !(x.old && !ok(x.old))).map(c => c[0]);
+    return miss.length ? { row: i + 1, r, miss } : null;
+  }).filter(Boolean);
+}
+
+/* ---------- Estimate and item of work of the vouchers in a CSV file ---------- */
+/* The estimate is found by its name and SO No, within the row's year and division. Returns { es } or { why }. */
+function matchEstimate(r, groups) {
+  const year = r.year || fyOf(r.voucherDate), so = String(r.soNo || '').trim(), name = String(r.work || '').trim();
+  const list = groups.filter(e => isSanctioned(e) && (!year || e.year === year) && (!r.division || e.division === r.division));
+  if (!so && !name) return { why: 'The file has no estimate name or SO No for this voucher' };
+  if (!list.length) return { why: `No sanctioned estimate is entered for ${[r.division, year].filter(Boolean).join(', ') || 'this voucher'}` };
+  const k = so && soOf({ soNo: so }), words = nameWords(name);
+  const sc = list.map(es => {
+    const ek = soOf(es), same = compLetters(name) === compLetters(es.name), nm = same ? 1 : nameMatch(es.name, words);
+    return { es, so: !!so && (low(so) === low(es.soNo) || !!(k && ek && soSame(k, ek))), nm, score: nm + (same ? .5 : .2 * nameMatch(name, nameWords(es.name))) + (r.range && low(r.range) === low(es.range) ? .3 : 0) };
+  }).sort((a, b) => b.score - a.score);
+  const hit = sc.filter(x => so && name ? x.so && x.nm >= .5 : so ? x.so : x.nm >= .8);
+  if (!hit.length) { const s = sc.find(x => x.so); return { why: !so ? 'No sanctioned estimate has this name' : s ? `SO No ${so} belongs to the estimate “${s.es.name}”, not to this name` : `No sanctioned estimate has SO No ${so}` }; }
+  if (hit[1] && hit[0].score - hit[1].score < .05) return { why: 'More than one estimate fits' };
+  return { es: hit[0].es };
+}
+/* The item of work with this name, allowing small spelling mistakes; null when none or more than one fits */
+function matchItem(es, text) {
+  const n = compLetters(text); if (!n) return es.rows.length === 1 ? es.rows[0] : null;
+  const same = es.rows.filter(x => compLetters(x.item) === n); if (same.length) return same.length === 1 ? same[0] : null;
+  const sc = es.rows.map(x => { const k = compLetters(x.item); return { x, s: 1 - editDist(n, k) / Math.max(n.length, k.length) }; }).sort((a, b) => b.s - a.s);
+  return sc[0].s >= .8 && !(sc[1] && sc[0].s - sc[1].s < .05) ? sc[0].x : null;
+}
+function setLink(r, es, it) { r.estimateId = es ? +es.id : null; r.itemId = it ? +it.id : null; if (it) r.item = it.item || ''; if (es) r.apoId = null; }
+/* Fills the estimate and item of every row, and returns the reasons for those that could not be found.
+   links: choices made on the check screen, row number -> { est, item } */
+function linkVouchers(recs, links) {
+  const groups = estGroups(), byRef = new Map(groups.map(g => [+g.id, g])), saved = new Map(DB.expenditure.map(e => [+e.id, e])), why = new Map(), seen = new Set();
+  recs.forEach((r, i) => {
+    const old = saved.get(+r.id), first = old && !seen.has(+r.id); if (old) seen.add(+r.id);
+    if (first) {   /* a saved entry keeps its estimate; only a changed item of work is looked up */
+      const es = byRef.get(+(r.estimateId || old.estimateId));
+      if (es && r.item && compLetters(r.item) !== compLetters(old.item)) { const it = matchItem(es, r.item); if (it) { r.itemId = +it.id; r.item = it.item; } }
+      return;
+    }
+    const pick = links.get(i);
+    if (pick) { const es = byRef.get(+pick.est); setLink(r, es, itemById(es, pick.item)); return; }
+    const given = byRef.get(+r.estimateId), m = given && isSanctioned(given) ? { es: given } : matchEstimate(r, groups);
+    const it = m.es && (itemById(m.es, r.itemId) || matchItem(m.es, r.item));
+    if (!it) why.set(i, m.why || (r.item ? `The estimate has no item of work “${r.item}”` : 'The file has no item of work for this voucher'));
+    setLink(r, m.es, it);
+  });
+  return why;
+}
+/* Goes through the chosen rows in order, adding up what each estimate and item of work would have spent.
+   Returns a reason for every row that cannot be imported. forced: rows ticked to be saved without an estimate. */
+function checkVouchers(plan, rows, forced) {
+  const groups = new Map(estGroups().map(g => [+g.id, g])), spE = new Map(), spI = new Map(), bad = new Map();
+  const add = (r, sign) => { const es = groups.get(+r.estimateId); if (!es) return; const it = itemOfExp(es, r); spE.set(es, (spE.get(es) || 0) + sign * num(r.fin)); if (it) spI.set(it, (spI.get(it) || 0) + sign * num(r.fin)); };
+  DB.expenditure.forEach(r => add(r, 1));
+  rows.forEach(x => {
+    const chg = x.kind === 'change', r = chg ? mergeRow(plan, x) : x.r, es = groups.get(+r.estimateId), it = es && (chg ? itemOfExp(es, r) : itemById(es, r.itemId));
+    if (!es) { if (!chg && !forced.has(x)) bad.set(x, { why: 'Choose the estimate and item of work' }); return; }
+    const sameEst = chg && +x.old.estimateId === +es.id, oldItem = sameEst ? itemOfExp(es, x.old) : null;
+    if (chg && r.item !== x.old.item && r.item && !(it && compLetters(it.item) === compLetters(r.item))) { bad.set(x, { why: `The estimate has no item of work “${r.item}”` }); return; }
+    if (!it && !(sameEst && !oldItem)) { bad.set(x, { why: 'Choose the item of work' }); return; }
+    if (chg) add(x.old, -1);
+    const lower = sameEst && num(r.fin) <= num(x.old.fin), e = excessOf(es, it, r.fin, spE.get(es) || 0, it ? spI.get(it) || 0 : 0);
+    if (e && e.over.some(o => !(lower && (o.what === 'Estimate' || oldItem === it)))) { bad.set(x, { over: e }); if (chg) add(x.old, 1); return; }
+    add(r, 1);
+  });
+  return bad;
 }
 
 /* ---------- Component and activity names that are not in the Activities master list (typing mistakes) ---------- */
@@ -856,13 +976,14 @@ const MODS = {
   },
   expenditure: {
     title: 'Expenditure', nav: 'Expenditure', n: '2',
-    intro: 'Spending recorded against sanctioned estimates. Pick the estimate and the component, range and work name are filled in for you, with the remaining balance of the estimate shown. Older entries stay linked to their APO work.',
+    intro: 'Spending recorded against sanctioned estimates. Pick the estimate and the item of work, and the component, range and work name are filled in for you. A voucher above the balance of the item of work or of the estimate cannot be entered. Older entries stay linked to their APO work.',
     filters: ['year', 'division', 'range', 'component', 'month', 'link', 'names'],
-    search: ['work', 'activity', 'soNo', 'voucherNo', 'remarks', 'id'],
+    search: ['work', 'item', 'activity', 'soNo', 'voucherNo', 'remarks', 'id'],
     cols: [
       { k: 'id', h: 'ID', cls: 'nowrap' }, { k: 'year', h: 'Year', cls: 'nowrap' }, { k: 'month', h: 'Month', sortBy: r => monthIdx(r.month) },
       { k: 'division', h: 'Division' }, { k: 'range', h: 'Range' }, { k: 'component', h: 'Component', cls: 'mid' }, { k: 'activity', h: 'Activity', cls: 'mid' },
       { k: 'work', h: 'Name of the work', cls: 'wrap' },
+      { k: 'item', h: 'Item of work', cls: 'wrap', render: r => esc(itemById(estById(r.estimateId), r.itemId)?.item || r.item || '') || '—' },
       { k: 'apoId', h: 'Linked to', render: r => { const e = estById(r.estimateId); if (e) return `<span class="badge ${isOutApo(e) ? 'warn' : 'ok'}" title="Estimate ${esc(e.id)} · ${esc(e.name)}${isOutApo(e) ? ' · Out of APO (PCCF approved)' : ''}">Est. ${esc(e.id)}${isOutApo(e) ? ' · PCCF' : ''}</span>`; return r.apoId && apoById(r.apoId) ? `<span class="badge ok" title="Linked to APO ${esc(r.apoId)}">APO ${esc(r.apoId)}</span>` : `<span class="badge bad">Not linked</span>`; } },
       { k: 'soNo', h: 'SO No', cls: 'wrap' }, { k: 'voucherNo', h: 'Voucher No' },
       { k: 'voucherDate', h: 'Voucher date', date: 1 }, { k: 'qty', h: 'Qty', numc: 1 }, { k: 'fin', h: 'Amount (Fin)', money: 1, sum: 1 },
@@ -871,7 +992,8 @@ const MODS = {
     hook(r, ch) {
       if (ch === 'division' || ch === 'year') { const a = apoById(r.apoId); if (!a || a.division !== r.division || a.year !== r.year) r.apoId = null; const es = estById(r.estimateId); if (!es || es.division !== r.division || es.year !== r.year) r.estimateId = null; if (!rangesOf(r.division).includes(r.range)) r.range = ''; }
       if (ch === 'voucherDate' && r.voucherDate) { r.month = monthOf(r.voucherDate); }
-      const es = estById(r.estimateId);
+      const es = estById(r.estimateId), it = es && (itemById(es, r.itemId) || (es.rows.length === 1 ? es.rows[0] : null));
+      r.itemId = it ? +it.id : null; r.item = it ? it.item || '' : '';
       if (es) { r.component = es.component; r.activity = ''; r.work = es.name; if (ch === 'estimateId') { r.range = es.range; if (!r.soNo || r.soNo === r._so) r.soNo = r._so = es.soNo; if (!r.voucherNo || r.voucherNo === r._vn) r.voucherNo = r._vn = isSanctioned(es) ? voucherNoFor(es) : ''; } else if (!r.range) r.range = es.range; r.district = CFG.divisions[r.division]?.district || r.district || ''; r.circle = CFG.circle; r.apoId = null; return; }
       const a = apoById(r.apoId);
       if (a) { r.component = a.component; r.activity = a.activity; r.work = a.work; r.district = a.district; r.circle = a.circle || CFG.circle; }
@@ -882,15 +1004,17 @@ const MODS = {
       if (es) { if (!isSanctioned(es) && +r._origEst !== +es.id) return 'This estimate has no sanction order (SO No) yet. Enter the SO No in Estimates first.'; return; }
       if (!(r._legacy && apoById(r.apoId))) return 'Choose the sanctioned estimate this spending is against.';
     },
-    /* Spending may not go above the APO amount. An old entry that is already over may still be edited if its amount is not raised. */
+    /* Spending may not go above the item of work, the estimate or (older entries) the APO amount. An old entry that is already over may still be edited if its amount is not raised. */
     block(r) {
       const es = estById(r.estimateId);
       if (es) {
-        const sameE = +r._origEst === +es.id, other = estSpent(es.id, r.id), exc = other + num(r.fin) - num(es.fin);
-        if (exc <= 0.004 || (sameE && num(r.fin) <= num(r._origFin))) return '';
-        return `<p><b>The amount is in excess of the estimate by ${inr(exc)}.</b></p>
-        <p>Estimate ${esc(es.id)} · ${esc(es.name)}<br>Estimate amount ${inr(es.fin)} · spent so far ${inr(other)} · this entry ${inr(r.fin)}.</p>
-        <p>This entry was <b>not saved</b>. Please revise the estimate first, or reduce the amount to ${inr(Math.max(0, num(es.fin) - other))} or less.</p>`;
+        const it = itemById(es, r.itemId), kept = +r._origEst === +es.id && num(r.fin) <= num(r._origFin), keptItem = kept && it && +r._origItem === +it.id;
+        const x = excessOf(es, it, r.fin, estSpent(es.id, r.id), it ? itemSpent(es, it, r.id) : 0);
+        const over = (x?.over || []).filter(o => !(o.what === 'Estimate' ? kept : keptItem));
+        if (!over.length) return '';
+        return `<div class="notice bad"><b>${EXCESS}.</b></div>
+        ${over.map(o => `<p><b class="neg">${o.what} exceeded by ${inr(o.by)}.</b><br>${esc(o.name)}<br>Amount ${inr(o.amt)} · spent so far ${inr(o.spent)} · this voucher ${inr(r.fin)}.</p>`).join('')}
+        <p>This entry was <b>not saved</b>. Please revise the estimate first, or reduce the amount to ${inr(x.left)} or less.</p>`;
       }
       const a = apoById(r.apoId); if (!a) return '';
       const same = r._origApo === +a.id;
@@ -1222,9 +1346,20 @@ function fieldHTML(t, f, r, errs) {
         const other = estSpent(e.id, r.id), after = num(e.fin) - other - num(r.fin);
         box = `<div class="linkbox" style="margin-top:8px"><div><b>${esc(e.component)}</b> › ${esc(e.name)} ${isOutApo(e) ? '<span class="badge warn">Out of APO · PCCF ' + esc(e.pccfNo) + '</span>' : '<span class="badge ok">Within APO</span>'}</div><div style="color:var(--ink-2);font-size:13px">${esc(e.range)} range · Sanction ${esc(e.soNo)} · ${e.nItems} item${e.nItems === 1 ? '' : 's'}</div>
           <div class="figs"><div>Estimate amount<b>${inr(e.fin)}</b></div><div>Spent so far<b>${inr(other)}</b></div><div>This entry<b>${inr(r.fin || 0)}</b></div><div>Balance after<b class="${after < 0 ? 'neg' : 'pos'}">${inr(after)}</b></div></div>
-          ${after < 0 ? `<div class="notice bad" style="margin:8px 0 0">This entry takes spending above the estimate by ${inr(-after)}. It cannot be saved until the estimate is revised.</div>` : ''}</div>`;
+          ${after < 0 ? `<div class="notice bad" style="margin:8px 0 0"><b>${EXCESS}.</b> The estimate is exceeded by ${inr(-after)}.</div>` : ''}</div>`;
       }
       return `<div class="f full"><label for="${id}">${lbl}</label><select id="${id}" name="${f.k}" required><option value="">${esc(ph)}</option>${optsH}</select><span class="help">Only sanctioned estimates (with an SO No) for the chosen year and division are listed. The estimate's amount is already counted against the APO component, or against the PCCF approval.</span>${errs[f.k] ? `<span class="err">${esc(errs[f.k])}</span>` : ''}${box}</div>`;
+    }
+    case 'estitem': {
+      const es = estById(r.estimateId), it = itemById(es, v); let box = '';
+      const lab = (x, i) => { const n = x.item || '(no name)'; return `${i + 1}. ${n.length > 80 ? n.slice(0, 80) + '…' : n} (bal. ${inr(num(x.fin) - itemSpent(es, x, r.id))})`; };
+      if (it) {
+        const other = itemSpent(es, it, r.id), after = num(it.fin) - other - num(r.fin);
+        box = `<div class="linkbox" style="margin-top:8px"><div style="font-size:13px">${esc(it.item)}</div>
+          <div class="figs"><div>Item amount<b>${inr(it.fin)}</b></div><div>Spent so far<b>${inr(other)}</b></div><div>This entry<b>${inr(r.fin || 0)}</b></div><div>Balance after<b class="${after < 0 ? 'neg' : 'pos'}">${inr(after)}</b></div></div>
+          ${after < -0.004 ? `<div class="notice bad" style="margin:8px 0 0"><b>${EXCESS}.</b> The item of work is exceeded by ${inr(-after)}.</div>` : ''}</div>`;
+      }
+      return `<div class="f full"><label for="${id}">${lbl}</label><select id="${id}" name="${f.k}" required><option value="">Select the item of work…</option>${es.rows.map((x, i) => opt(x.id, v, lab(x, i))).join('')}</select><span class="help">The items of work of the chosen estimate, with the balance left on each.</span>${errs[f.k] ? `<span class="err">${esc(errs[f.k])}</span>` : ''}${box}</div>`;
     }
     case 'apostatus': return wrap(`<select id="${id}" name="${f.k}">${opt(CFG.apoIn, v || CFG.apoIn, CFG.apoIn + ' (component approved in the APO)')}${opt(CFG.apoOut, v, CFG.apoOut + ' – emergency work beyond the APO')}</select>`);
     case 'apocomp': {
@@ -1255,7 +1390,7 @@ function readForm(bg, t, r) {
     const el = $(`[name="${f.k}"]`, bg); if (!el || el.readOnly) return;
     const v = el.value;
     if (f.t === 'money' || f.t === 'num') r[f.k] = v === '' ? null : num(v);
-    else if (f.t === 'apo' || f.t === 'revitem' || f.t === 'estimate') r[f.k] = v === '' ? null : +v;
+    else if (LINK_T.includes(f.t)) r[f.k] = v === '' ? null : +v;
     else if (f.t === 'bool') r[f.k] = v === 'true';
     else r[f.k] = typeof v === 'string' ? v.trim() : v;
   });
@@ -1265,7 +1400,7 @@ function openForm(t, existing) {
   if (t === 'estimates') return openEstimateForm(existing);
   const m = MODS[t];
   const r = existing ? { ...existing } : { id: nextId(t, START_ID[t]), ...m.defaults() };
-  if (t === 'expenditure' && existing) { r._origApo = +existing.apoId; r._origEst = existing.estimateId; r._origFin = existing.fin; r._legacy = !existing.estimateId && existing.apoId != null && existing.apoId !== ''; }
+  if (t === 'expenditure' && existing) { r._origApo = +existing.apoId; r._origEst = existing.estimateId; r._origItem = existing.itemId; r._origFin = existing.fin; r._legacy = !existing.estimateId && existing.apoId != null && existing.apoId !== ''; }
   m.hook?.(r, 'init');
   let errs = {};
   const scan = t === 'expenditure' && !existing ? '<div class="notice info" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span><b>Have scanned vouchers?</b> Upload one scan or a whole folder, and the SO No, estimate, voucher no and amount are filled in for you to check.</span><button type="button" class="btn small primary" data-vscan>Upload scanned vouchers</button></div>' : '';
@@ -1280,7 +1415,7 @@ function openForm(t, existing) {
   function bindForm() {
     const vs = $('[data-vscan]', bg); if (vs) vs.onclick = () => { $('.x', bg).click(); openVoucherScan(); };
     $$('select,input,textarea', $('.body', bg)).forEach(el => {
-      el.addEventListener('change', () => { readForm(bg, t, r); m.hook?.(r, el.name); if (el.tagName === 'SELECT' || el.type === 'date' || ['cost', 'phy', 'fin', 'apoId', 'estimateId', 'unitCost', 'qty'].includes(el.name)) rerender(el.name); });
+      el.addEventListener('change', () => { readForm(bg, t, r); m.hook?.(r, el.name); if (el.tagName === 'SELECT' || el.type === 'date' || ['cost', 'phy', 'fin', 'apoId', 'estimateId', 'itemId', 'unitCost', 'qty'].includes(el.name)) rerender(el.name); });
       if (el.dataset.upload) { el.addEventListener('change', () => { const file = el.files[0]; if (!file) return; readForm(bg, t, r); uploadLetter(file, $('[data-upmsg]', bg)).then(url => { if (url) { r[el.dataset.upload] = url; rerender(); toast('Letter uploaded.'); } }); }); return; }
       if (el.type === 'number') el.addEventListener('input', () => { const h = $(`[data-moneyhint="${el.name}"]`, bg); if (h) h.textContent = el.value ? inr(el.value) + ' · ' + lakh(el.value) : ''; });
     });
@@ -1289,20 +1424,20 @@ function openForm(t, existing) {
   let warnOk = false;
   function save() {
     readForm(bg, t, r); m.hook?.(r, 'save'); errs = {};
-    FIELDS[t].forEach(f => { if (f.when && !f.when(r)) r[f.k] = ['apo', 'estimate'].includes(f.t) ? null : ''; });
+    FIELDS[t].forEach(f => { if (f.when && !f.when(r)) r[f.k] = LINK_T.includes(f.t) ? null : ''; });
     FIELDS[t].forEach(f => { if (isReq(f, r) && (r[f.k] === '' || r[f.k] === null || r[f.k] === undefined)) errs[f.k] = 'Required'; });
     ['fin', 'amount', 'cost'].forEach(k => { if (r[k] !== null && r[k] !== undefined && r[k] !== '' && num(r[k]) < 0) errs[k] = 'Must be zero or more'; });
     if (Object.keys(errs).length) { rerender(); toast('Please fill the required fields.', true); return false; }
     const msg = m.validate?.(r);
     const blk = !msg && m.block?.(r);
-    if (blk) { modal('Excess amount – please revise the APO', blk, [{ label: 'OK', cls: 'primary' }], 'sm'); return false; }
+    if (blk) { modal(EXCESS, blk, [{ label: 'OK', cls: 'primary' }], 'sm'); return false; }
     if (msg && !m.softValidate) { toast(msg, true); return false; }
     if (msg && m.softValidate) toast(msg);
     const wrn = m.warn?.(r);
     if (wrn && !warnOk) { modal('Component exceeded', wrn, [{ label: 'Go back' }, { label: 'Save anyway', cls: 'danger', onClick: () => { warnOk = true; if (save() !== false) bg.remove(); } }], 'sm'); return false; }
     if (t === 'estimates') r.enteredBy = AUTH ? AUTH.name || AUTH.user : '';
     if (DB[t].some(x => +x.id === +r.id && x !== existing)) { toast('That ID is already used.', true); return false; }
-    delete r._origApo; delete r._origFin; delete r._origEst; delete r._legacy; delete r._so; delete r._vn;
+    delete r._origApo; delete r._origFin; delete r._origEst; delete r._origItem; delete r._legacy; delete r._so; delete r._vn;
     const ops = [];
     if (existing) { const i = DB[t].indexOf(existing); (m.onRename?.(existing, r) || []).forEach(([tt, rr]) => ops.push(opUpsert(tt, rr))); DB[t][i] = r; } else DB[t].push(r);
     ops.unshift(opUpsert(t, r));
@@ -1380,6 +1515,17 @@ function openEstimateForm(g) {
     if (Object.keys(errs).length) { rerender(true); toast('Please fill the required fields.', true); return false; }
     r.fin = total();
     const msg = m.validate(r); if (msg) { toast(msg, true); return false; }
+    /* vouchers already entered: an item that has them cannot be removed, and amounts cannot be cut below what is spent */
+    if (g) {
+      const now = estById(g.id) || g, stop = [], spent = estSpent(g.id);
+      now.rows.forEach(o => {
+        const it = items.find(x => +x.rid === +o.id), sp = itemSpent(now, o), used = DB.expenditure.some(x => +x.estimateId === +g.id && +x.itemId === +o.id);
+        if (!it) { if (used) stop.push(`“${esc(o.item)}” has vouchers of ${inr(sp)} and cannot be removed.`); }
+        else if (num(it.fin) < num(o.fin) && sp - num(it.fin) > 0.004) stop.push(`“${esc(o.item)}” already has ${inr(sp)} spent, so its amount cannot be ${inr(it.fin)}.`);
+      });
+      if (!stop.length && num(r.fin) < num(now.fin) && spent - num(r.fin) > 0.004) stop.push(`${inr(spent)} is already spent against this estimate, so its total cannot be ${inr(r.fin)}.`);
+      if (stop.length) { modal('Estimate is less than the expenditure', `<div class="notice bad"><b>The estimate was not saved.</b></div>${stop.map(x => `<p>${x}</p>`).join('')}`, [{ label: 'OK', cls: 'primary' }], 'sm'); return false; }
+    }
     const wrn = m.warn(r);
     if (wrn && !warnOk) { modal('Component exceeded', wrn, [{ label: 'Go back' }, { label: 'Save anyway', cls: 'danger', onClick: () => { warnOk = true; if (save() !== false) bg.remove(); } }], 'sm'); return false; }
     const ref = +r.id; const old = g ? g.rows : [];
@@ -1459,6 +1605,12 @@ function findEstimate(text, fileName, ests) {
   /* without the SO No, two estimates with nearly the same name cannot be told apart */
   return { sos, es: best && !(close && !best.so) ? best.es : null, so: !!best?.so, nm: best?.nm || 0, close, sure: !!best && best.so && best.nm >= .5 && !close };
 }
+/* The item of work of a scanned voucher: the only one, or the one whose words are clearly best found on the scan */
+function findItem(es, text) {
+  if (!es) return null; if (es.rows.length === 1) return es.rows[0];
+  const words = nameWords(text), [a, b] = es.rows.map(it => ({ it, nm: nameMatch(it.item, words) })).sort((x, y) => y.nm - x.nm);
+  return a.nm >= .5 && a.nm - b.nm >= .1 ? a.it : null;
+}
 /* The voucher amount: the figure after "passed for" / "net payable", else the total, else the largest "Rs." figure */
 function voucherAmount(text) {
   const s = String(text || '').replace(/\d{1,2}\s?[.\/-]\s?\d{1,2}\s?[.\/-]\s?\d{2,4}/g, ' ').replace(/\b20\d\d\s*[-–]\s*\d{2,4}\b/g, ' ').replace(/\bNo\.?\s*:?\s*\d+/gi, ' ');
@@ -1492,10 +1644,10 @@ function openVoucherScan() {
   const ests = () => estGroups().filter(isSanctioned).sort((a, b) => b.year.localeCompare(a.year) || a.division.localeCompare(b.division) || a.id - b.id);
   if (!ests().length) { modal('Upload scanned vouchers', `<div class="notice">No sanctioned estimates are entered yet. Each voucher is matched to an estimate by its SO No, so first add the estimates with their SO No on the <b>Estimates</b> page.</div>`, [{ label: 'Close' }, { label: 'Open Estimates', cls: 'primary', onClick: () => { location.hash = '#/estimates'; } }], 'sm'); return; }
   const rows = []; let seq = 0, running = 0, saving = false, stopped = '';
-  const bg = modal('Upload scanned vouchers', `<div class="notice info"><b>Choose the scanned vouchers (PDF or photo), or a whole folder.</b> The SO No, estimate and amount are read from each scan and listed below. Nothing is saved until you press Save. One file should hold one voucher; for a file with more, press ＋ on its row.</div>
+  const bg = modal('Upload scanned vouchers', `<div class="notice info"><b>Choose the scanned vouchers (PDF or photo), or a whole folder.</b> The SO No, estimate, item of work and amount are read from each scan and listed below. Nothing is saved until you press Save. One file should hold one voucher; for a file with more, press ＋ on its row.</div>
     <div class="actions" style="margin-bottom:12px;align-items:center"><label class="btn primary">Choose scans<input type="file" accept=".pdf,image/*" multiple data-files hidden></label><label class="btn">Choose a folder<input type="file" webkitdirectory multiple data-folder hidden></label>
       <label class="help" style="display:flex;align-items:center;gap:6px">Date for all <input type="date" data-alldate value="${todayISO()}" style="padding:6px 8px;border:1px solid var(--line);border-radius:6px"></label><span class="help" data-prog role="status"></span></div>
-    <div class="table-wrap" data-list hidden style="max-height:60vh"><table class="data items vscan"><thead><tr><th class="nosort"><input type="checkbox" data-all aria-label="Tick all"></th><th class="nosort">Scan</th><th class="nosort w-est">Estimate (SO No)</th><th class="nosort">Voucher No</th><th class="nosort">Voucher date</th><th class="nosort num">Amount (₹)</th><th class="nosort"></th></tr></thead><tbody></tbody>
+    <div class="table-wrap" data-list hidden style="max-height:60vh"><table class="data items vscan"><thead><tr><th class="nosort"><input type="checkbox" data-all aria-label="Tick all"></th><th class="nosort">Scan</th><th class="nosort w-est">Estimate (SO No) and item of work</th><th class="nosort">Voucher No</th><th class="nosort">Voucher date</th><th class="nosort num">Amount (₹)</th><th class="nosort"></th></tr></thead><tbody></tbody>
     <tfoot><tr><td></td><td colspan="4" data-count></td><td class="num" data-total></td><td></td></tr></tfoot></table></div>`,
     [{ label: 'Cancel' }, { label: 'Save', cls: 'primary', onClick: () => { save(); return false; } }], 'wide');
   const btn = $('footer .primary', bg), tb = $('tbody', bg);
@@ -1508,7 +1660,7 @@ function openVoucherScan() {
   const already = x => DB.expenditure.find(e => +e.estimateId === +x.est && num(e.fin) === num(x.fin) && String(e.remarks || '').split(' | ').includes(scanNote(x)));
   /* Voucher numbers for the ticked rows, then what stops each row from being saved */
   function check() {
-    const used = {}, spent = {};
+    const used = {}, spent = {}, spentI = {};
     rows.forEach(x => { if (x.pick && x.est && x.vEdit) (used[x.est] ||= []).push(x.vno); });
     rows.forEach(x => {
       x.bad = []; const es = x.est ? estById(x.est) : null;
@@ -1517,9 +1669,10 @@ function openVoucherScan() {
       if (!(num(x.fin) > 0)) x.bad.push('Enter the amount');
       if (!x.date) x.bad.push('Enter the date');
       if (x.vEdit && x.vno && (DB.expenditure.some(e => +e.estimateId === +x.est && low(e.voucherNo) === low(x.vno)) || used[x.est]?.filter(v => low(v) === low(x.vno)).length > 1)) x.bad.push(`Voucher No ${x.vno} is already used for this SO No`);
-      const before = estSpent(es.id) + (spent[x.est] || 0), over = before + num(x.fin) - num(es.fin);
-      if (over > 0.004) x.bad.push(`Above the estimate by ${inr(over)} (balance ${inr(Math.max(0, num(es.fin) - before))})`);
-      else if (x.pick) spent[x.est] = (spent[x.est] || 0) + num(x.fin);
+      const it = itemById(es, x.item); if (!it) x.bad.push('Choose the item of work');
+      const e = excessOf(es, it, x.fin, estSpent(es.id) + (spent[x.est] || 0), it ? itemSpent(es, it) + (spentI[x.item] || 0) : 0);
+      if (e) x.bad.push(`${EXCESS}. ${e.short}`);
+      else if (x.pick) { spent[x.est] = (spent[x.est] || 0) + num(x.fin); if (it) spentI[x.item] = (spentI[x.item] || 0) + num(x.fin); }
     });
   }
   function status(x) {
@@ -1533,17 +1686,21 @@ function openVoucherScan() {
     else out.push(`<span class="badge bad">No estimate found</span> ${F.close ? 'more than one estimate has this name' : F.sos.length ? 'no estimate has this SO No' : 'no SO No could be read'}`);
     if (F?.sos.length) out.push('Read on the scan: ' + esc(F.sos.map(soLabel).join(', ')));
     if (es) out.push(`${esc(es.division)} · ${esc(es.range)} range`);
+    if (es && x.itemRead && x.item) out.push('Item of work found by its words on the scan, please check');
     if (es && x.date && fyOf(x.date) !== es.year) out.push(`<span class="neg">The date is outside the estimate's year ${esc(es.year)}</span>`);
     const dup = already(x); if (dup) out.push(`<span class="neg">Looks already entered: ID ${esc(dup.id)}, ${esc(dup.voucherNo || 'no voucher no')}</span>`);
     if (x.bad.length && (x.pick || x.st === 'ok')) out.push(`<span class="neg">${esc(x.bad.join('. '))}</span>`);
     return out.join('<br>');
   }
   const optsH = v => { const L = ests(); return `<option value="">Choose the estimate…</option>` + uniq(L.map(e => `${e.year} · ${e.division}`)).map(g => `<optgroup label="${esc(g)}">${L.filter(e => `${e.year} · ${e.division}` === g).map(e => opt(e.id, v, `${e.soNo} · ${e.name.length > 70 ? e.name.slice(0, 70) + '…' : e.name} (bal. ${inrShort(num(e.fin) - estSpent(e.id))})`)).join('')}</optgroup>`).join(''); };
+  const itemsH = x => { const es = x.est ? estById(x.est) : null; return `<option value="">${es ? 'Choose the item of work…' : 'Choose the estimate first'}</option>${es ? es.rows.map((it, i) => opt(it.id, x.item, `${i + 1}. ${it.item.length > 70 ? it.item.slice(0, 70) + '…' : it.item} (bal. ${inrShort(num(it.fin) - itemSpent(es, it))})`)).join('') : ''}`; };
+  /* the item of work is looked for again whenever the estimate changes */
+  const readItem = x => { const es = x.est ? estById(x.est) : null; x.item = findItem(es, x.text)?.id ?? null; x.itemRead = !!es && es.rows.length > 1 && !!x.item; };
   function drawRow(x) {
     const busy = x.st === 'wait' || x.st === 'read', dis = busy ? ' disabled' : '';
     const tr = document.createElement('tr'); tr.dataset.id = x.id;
     tr.innerHTML = `<td><input type="checkbox" data-k="pick" aria-label="Save this voucher"${dis}></td><td class="v-file"><a href="${esc(x.url)}" target="_blank" rel="noopener" title="Open the scan">${esc(x.file.name)}</a></td>
-      <td><select data-k="est" aria-label="Estimate"${dis}>${busy ? '' : optsH(x.est)}</select><div class="help" data-st></div></td><td><input data-k="vno" aria-label="Voucher No" value="${esc(x.vno)}"${dis}></td><td><input type="date" data-k="date" aria-label="Voucher date" value="${esc(x.date)}"${dis}></td>
+      <td><select data-k="est" aria-label="Estimate"${dis}>${busy ? '' : optsH(x.est)}</select><select data-k="item" aria-label="Item of work"${dis}>${busy ? '' : itemsH(x)}</select><div class="help" data-st></div></td><td><input data-k="vno" aria-label="Voucher No" value="${esc(x.vno)}"${dis}></td><td><input type="date" data-k="date" aria-label="Voucher date" value="${esc(x.date)}"${dis}></td>
       <td><input type="number" step="any" min="0" inputmode="decimal" data-k="fin" aria-label="Amount" value="${esc(x.fin ?? '')}"${dis}></td><td style="white-space:nowrap"><button type="button" class="btn small" data-copy title="Add another voucher from this scan" aria-label="Add another voucher from this scan"${dis}>＋</button> <button type="button" class="btn small" data-rm title="Remove from the list" aria-label="Remove from the list">✕</button></td>`;
     const old = $(`tr[data-id="${x.id}"]`, tb); if (old) old.replaceWith(tr); else tb.appendChild(tr);
   }
@@ -1570,7 +1727,7 @@ function openVoucherScan() {
       x.st = 'read'; refresh();
       try {
         x.text = await readVoucher(x.file);
-        x.found = findEstimate(x.text, x.path, ests()); x.est = x.found.es?.id ?? null; x.fin = voucherAmount(x.text); x.st = 'ok';
+        x.found = findEstimate(x.text, x.path, ests()); x.est = x.found.es?.id ?? null; readItem(x); x.fin = voucherAmount(x.text); x.st = 'ok';
         x.pick = x.found.sure && num(x.fin) > 0 && !already(x);
         if (x.pick) { check(); x.pick = !x.bad.length; }
       } catch (e) { x.st = 'err'; x.err = e.message; if (e.stop) { stopped = e.message; rows.filter(r => r.st === 'wait').forEach(r => { r.st = 'err'; r.err = e.message; drawRow(r); }); } }
@@ -1580,7 +1737,7 @@ function openVoucherScan() {
     running--;
   }
   const start = () => { stopped = ''; for (let i = 0; i < 3; i++) work(); };
-  const mk = (file, o) => ({ id: ++seq, file, path: (file.webkitRelativePath || file.name), url: URL.createObjectURL(file), st: 'wait', est: null, vno: '', vEdit: false, date: $('[data-alldate]', bg).value || todayISO(), fin: null, pick: false, bad: [], ...o });
+  const mk = (file, o) => ({ id: ++seq, file, path: (file.webkitRelativePath || file.name), url: URL.createObjectURL(file), st: 'wait', est: null, item: null, vno: '', vEdit: false, date: $('[data-alldate]', bg).value || todayISO(), fin: null, pick: false, bad: [], ...o });
   function addFiles(list) {
     const files = [...list], scans = files.filter(f => SCAN_EXT.test(f.name) || /^image\/|pdf$/.test(f.type)).sort((a, b) => (a.webkitRelativePath || a.name).localeCompare(b.webkitRelativePath || b.name, undefined, { numeric: true }));
     const fresh = scans.filter((f, i) => ![...rows.map(x => x.file), ...scans.slice(0, i)].some(o => o.name === f.name && o.size === f.size && o.lastModified === f.lastModified));
@@ -1595,7 +1752,8 @@ function openVoucherScan() {
   tb.addEventListener('input', e => {
     const x = rowOf(e.target), k = e.target.dataset.k, v = e.target.value; if (!x || !k) return;
     if (k === 'pick') x.pick = e.target.checked;
-    else if (k === 'est') { x.est = v ? +v : null; x.byHand = !!v; x.vEdit = false; }
+    else if (k === 'est') { x.est = v ? +v : null; x.byHand = !!v; x.vEdit = false; readItem(x); $('[data-k=item]', e.target.closest('tr')).innerHTML = itemsH(x); }
+    else if (k === 'item') { x.item = v ? +v : null; x.itemRead = false; }
     else if (k === 'vno') { x.vno = v.trim(); x.vEdit = !!x.vno; }
     else if (k === 'fin') x.fin = v === '' ? null : num(v);
     else x.date = v;
@@ -1619,8 +1777,8 @@ function openVoucherScan() {
     let id = nextId('expenditure', START_ID.expenditure);
     const recs = pick.map(x => {
       const es = estById(x.est);
-      const r = Object.fromEntries(FIELDS.expenditure.map(f => [f.k, ['num', 'apo'].includes(f.t) ? null : '']));
-      Object.assign(r, { id: id++, year: es.year, division: es.division, range: es.range, estimateId: +es.id, month: monthOf(x.date), soNo: es.soNo, voucherNo: x.vno, voucherDate: x.date, fin: num(x.fin), remarks: scanNote(x) });
+      const r = Object.fromEntries(FIELDS.expenditure.map(f => [f.k, f.t === 'num' || LINK_T.includes(f.t) ? null : '']));
+      Object.assign(r, { id: id++, year: es.year, division: es.division, range: es.range, estimateId: +es.id, itemId: +x.item, month: monthOf(x.date), soNo: es.soNo, voucherNo: x.vno, voucherDate: x.date, fin: num(x.fin), remarks: scanNote(x) });
       MODS.expenditure.hook(r, 'save'); return r;
     });
     DB.expenditure.push(...recs); rows.splice(0, rows.length, ...rows.filter(x => !x.pick));
@@ -1751,6 +1909,9 @@ function checkImport(t, rows) {
 function moduleImport(t) {
   const html = `<p>Import a CSV file downloaded from the Google Sheet (<i>File → Download → Comma-separated values</i>) or exported from this site. Columns are matched by their header names (${FIELDS[t].filter(f => !['hidden', 'ro'].includes(f.t)).map(f => esc(f.h)).join(', ')}).</p>
     <div class="notice info">Entries that are already saved are not added again, even if you import the same file more than once. A row with the ID of a saved entry can update that entry. Importing never deletes a record. You will see what is new or changed before anything is saved.</div>
+    ${IMP_NEED[t] ? `<div class="notice">Every row needs the columns ${IMP_NEED[t].cols.map(c => `<b>${c[1]}</b>`).join(', ')}, otherwise the file is not imported.</div>` : ''}
+    ${t === 'estimates' ? '<div class="notice">Rows with the same estimate name and SO No become the items of work of one estimate.</div>' : ''}
+    ${t === 'expenditure' ? '<div class="notice">Each voucher is matched to its estimate by the columns <b>Name of the work</b> (the estimate name), <b>SO No</b> and <b>Item of work</b>. A voucher above the balance of the item of work or of the estimate is not imported.</div>' : ''}
     <div class="form"><div class="f full"><label>CSV file</label><input type="file" accept=".csv,text/csv" id="imp_file"></div></div>`;
   modal(`Import ${MODS[t].nav} from CSV`, html, [{ label: 'Cancel' }, { label: 'Import', cls: 'primary', onClick: bg => {
     const file = $('#imp_file', bg).files[0]; if (!file) { toast('Choose a CSV file.', true); return false; }
@@ -1764,24 +1925,48 @@ function moduleImport(t) {
 }
 /* Shows what the CSV would add, change and skip. Nothing is saved until Import is pressed here. */
 function reviewImport(plan) {
+  const wrong = badRows(plan), need = IMP_NEED[plan.t];
+  if (wrong.length) {
+    modal('Not correct entry', `<div class="notice bad"><b>Not correct entry, please import correct ${need.word}.</b> Nothing was imported.</div>
+      <p>Every row needs: ${need.cols.map(([l, h]) => `${l} (column <b>${h}</b>)`).join(', ')}. ${nf0.format(wrong.length)} of ${nf0.format(plan.out.length)} row${plan.out.length > 1 ? 's' : ''} in this file ${wrong.length > 1 ? 'do' : 'does'} not have all of them:</p>
+      <div class="table-wrap" style="max-height:260px"><table class="data"><thead><tr><th class="nosort">Entry in the file</th><th class="nosort">Division, range</th><th class="nosort">Missing</th></tr></thead><tbody>${wrong.slice(0, 200).map(w => `<tr><td>${w.row}</td><td>${esc([w.r.division, w.r.range].filter(Boolean).join(', ')) || '—'}</td><td class="neg">${w.miss.join(', ')}</td></tr>`).join('')}</tbody></table></div>`, [{ label: 'OK', cls: 'primary' }]);
+    return;
+  }
   const { t, out } = plan, missing = plan.missing.filter(h => !/^id/i.test(h)), of = k => out.filter(x => x.kind === k), n = nf0.format;
   const money = FIELDS[t].find(f => f.k === 'fin' || f.k === 'amount'), sum = a => money ? ` (${inr(a.reduce((s, x) => s + num(x.r[money.k]), 0))})` : '';
-  const cols = MODS[t].cols.filter(c => !c.k.startsWith('_') && !['id', 'year', 'month', 'apoId'].includes(c.k) && FIELDS[t].some(f => f.k === c.k)).filter((c, i) => i < 7 || (money && c.k === money.k));
+  const cols = MODS[t].cols.filter(c => !c.k.startsWith('_') && !['id', 'year', 'month', 'apoId', 'item'].includes(c.k) && FIELDS[t].some(f => f.k === c.k)).filter((c, i) => i < 7 || (money && c.k === money.k));
   const cell = (k, v) => { const f = FIELDS[t].find(y => y.k === k); return f.t === 'money' ? inr(v) : f.t === 'date' ? fmtDate(v) : f.t === 'bool' ? (v ? 'Yes' : 'No') : esc(v ?? '') || '—'; };
   const table = (list, last, note, tick) => `<div class="table-wrap" style="max-height:260px"><table class="data"><thead><tr>${tick ? '<th class="nosort"></th>' : ''}${cols.map(c => `<th class="nosort${c.money ? ' num' : ''}">${esc(c.h)}</th>`).join('')}${last ? `<th class="nosort">${last}</th>` : ''}</tr></thead><tbody>${list.map(x => `<tr>${tick ? `<td><input type="checkbox" data-i="${out.indexOf(x)}" aria-label="Import this row"${x.kind === 'change' ? ' checked' : ''}></td>` : ''}${cols.map(c => `<td class="${c.money ? 'num' : c.date ? 'nowrap' : ''}">${cell(c.k, x.r[c.k])}</td>`).join('')}${last ? `<td>${note(x)}</td>` : ''}</tr>`).join('')}</tbody></table></div>`;
   const add = of('new'), chg = of('change'), same = of('same'), dup = out.filter(x => x.kind === 'saved' || x.kind === 'twin');
+  /* Expenditure: every voucher is checked against its estimate and item of work, and an excess one is never imported */
+  const vch = t === 'expenditure', groups = vch ? estGroups() : [], grpOf = id => groups.find(g => +g.id === +id) || null, vst = x => vch ? `<div class="neg" data-vst="${out.indexOf(x)}"></div>` : '';
+  const itemOpts = x => { const es = grpOf(x.r.estimateId); return `<option value="">${es ? 'Choose the item of work…' : 'Choose the estimate first'}</option>${es ? es.rows.map((it, i) => opt(it.id, x.r.itemId, `${i + 1}. ${it.item} (${inr(it.fin)})`)).join('') : ''}`; };
+  const estOpts = x => { const y = x.r.year || fyOf(x.r.voucherDate); return `<option value="">Choose the estimate…</option>${groups.filter(e => isSanctioned(e) && (!y || e.year === y) && (!x.r.division || e.division === x.r.division)).map(e => opt(e.id, x.r.estimateId, `${e.soNo} · ${e.name}`)).join('')}`; };
+  const voucherTable = () => {
+    if (!add.length) return '';
+    const start = checkVouchers(plan, [...chg, ...add], new Set()), rank = x => !start.has(x) ? 2 : start.get(x).over ? 0 : 1, list = add.slice().sort((a, b) => rank(a) - rank(b) || out.indexOf(a) - out.indexOf(b));
+    return `<h4>New vouchers, checked against the estimate and item of work</h4><div class="table-wrap" style="max-height:420px"><table class="data vimp"><thead><tr><th class="nosort">Voucher No</th><th class="nosort">As in the file</th><th class="nosort">Estimate and item of work</th><th class="nosort num">Amount (Fin)</th><th class="nosort">Check</th></tr></thead><tbody>${list.slice(0, 500).map(x => {
+      const i = out.indexOf(x), es = grpOf(x.r.estimateId), it = itemById(es, x.r.itemId), y = plan.why.has(i) || plan.links.has(i);
+      return `<tr><td>${esc(x.r.voucherNo) || '—'}</td><td>${esc(x.r.work || x.r.activity) || '—'}<div class="help">SO No ${esc(x.r.soNo) || '—'} · ${esc([x.r.division, x.r.range].filter(Boolean).join(', '))}</div></td>
+        <td>${y ? `${plan.why.has(i) ? `<div class="help">${esc(plan.why.get(i))}</div>` : ''}<select data-vest="${i}" aria-label="Estimate">${estOpts(x)}</select><select data-vitem="${i}" aria-label="Item of work">${itemOpts(x)}</select>` : `${esc(es.name)}<div class="help">Item: ${esc(it.item)}</div>`}</td>
+        <td class="num">${inr(x.r.fin)}</td><td><div data-vst="${i}"></div>${y ? `<label class="help" data-vnone="${i}"><input type="checkbox" data-vforce="${i}"> Import without an estimate</label>` : ''}</td></tr>`; }).join('')}</tbody></table></div>
+      ${add.length > 500 ? `<p class="hint">First 500 of ${n(add.length)} shown.</p>` : ''}${plan.why.size > 1 ? '<p><button type="button" class="btn small" data-vall>Tick “Import without an estimate” for all that have none</button></p>' : ''}`;
+  };
   /* rows that would be saved (or can be ticked) with a name that is not in the master list */
   const iss = nameIssues(t, out.filter(x => x.kind !== 'same').map(x => x.r)), nIss = nIssueRecs(iss);
   const html = `${iss.length ? `<div class="notice bad"><b>${n(nIss)} row${nIss > 1 ? 's have' : ' has'} a component or activity name that is not in the Activities master list.</b> Check the right names below and press <b>Correct these names</b>, or correct the file and import it again.</div>${nameIssueTable(iss)}<p style="margin:10px 0 16px"><button class="btn primary" data-compfix>Correct these names</button></p>` : ''}${missing.length ? `<div class="notice">Columns not found in the file: ${esc(missing.join(', '))}.</div>` : ''}
-    <dl class="kv"><dt>New, will be added</dt><dd>${n(add.length)}${sum(add)}</dd><dt>Already saved, will be skipped</dt><dd>${n(same.length + dup.filter(x => x.kind === 'saved').length)}</dd>
+    <dl class="kv"><dt>New, will be added</dt><dd data-addn>${n(add.length)}${sum(add)}</dd>${vch ? '<dt class="neg" data-exn hidden>Excess expenditure, will not be added</dt><dd class="neg" data-exn hidden></dd><dt data-uln hidden>No estimate or item of work, will not be added</dt><dd data-uln hidden></dd>' : ''}<dt>Already saved, will be skipped</dt><dd>${n(same.length + dup.filter(x => x.kind === 'saved').length)}</dd>
     ${dup.some(x => x.kind === 'twin') ? `<dt>Repeated inside the file, will be skipped</dt><dd>${n(dup.filter(x => x.kind === 'twin').length)}</dd>` : ''}${chg.length ? `<dt>Same ID, different details</dt><dd>${n(chg.length)}</dd>` : ''}</dl>
-    ${chg.length ? `<h4>Changes to saved entries</h4><p class="hint">These IDs are already saved with different details. Untick a row to keep the saved entry as it is.</p>${table(chg, 'What changes', x => `<b>ID ${esc(x.old.id)}</b><br>` + x.diff.map(f => `${esc(f.label || f.h)}: ${cell(f.k, x.old[f.k])} → ${cell(f.k, x.r[f.k])}`).join('<br>'), true)}` : ''}
-    ${dup.length ? `<h4>Look like duplicates, not added${sum(dup)}</h4><p class="hint">${t === 'receipts' ? 'Same date, revenue item, amount and receipt no.' : 'Same details.'} If a row is really a separate entry, tick it to add it.</p>${table(dup, 'Same as', x => x.kind === 'saved' ? `Saved entry ID ${esc(x.old.id)}` : 'Another row in this file', true)}` : ''}
-    ${add.length ? `<details style="margin-top:14px"><summary>Show the new entries</summary>${table(add.slice(0, 500))}${add.length > 500 ? `<p class="hint">First 500 of ${n(add.length)} shown.</p>` : ''}</details>` : ''}`;
-  const picked = bg => [...add, ...$$('[data-i]', bg).filter(c => c.checked).map(c => out[+c.dataset.i])];
+    ${chg.length ? `<h4>Changes to saved entries</h4><p class="hint">These IDs are already saved with different details. Untick a row to keep the saved entry as it is.</p>${table(chg, 'What changes', x => `<b>ID ${esc(x.old.id)}</b><br>` + x.diff.map(f => `${esc(f.label || f.h)}: ${cell(f.k, x.old[f.k])} → ${cell(f.k, x.r[f.k])}`).join('<br>') + vst(x), true)}` : ''}
+    ${dup.length ? `<h4>Look like duplicates, not added${sum(dup)}</h4><p class="hint">${t === 'receipts' ? 'Same date, revenue item, amount and receipt no.' : 'Same details.'} If a row is really a separate entry, tick it to add it.</p>${table(dup, 'Same as', x => (x.kind === 'saved' ? `Saved entry ID ${esc(x.old.id)}` : 'Another row in this file') + vst(x), true)}` : ''}
+    ${vch ? voucherTable() : add.length ? `<details style="margin-top:14px"><summary>Show the new entries</summary>${table(add.slice(0, 500))}${add.length > 500 ? `<p class="hint">First 500 of ${n(add.length)} shown.</p>` : ''}</details>` : ''}`;
+  const ticked = bg => $$('[data-i]', bg).filter(c => c.checked).map(c => out[+c.dataset.i]);
+  /* saved entries that change come first, then the new rows, then the ticked repeats */
+  const vcheck = bg => { const tk = ticked(bg), rows = [...tk.filter(x => x.kind === 'change'), ...add, ...tk.filter(x => x.kind !== 'change')], forced = new Set([...$$('[data-vforce]', bg).filter(c => c.checked).map(c => out[+c.dataset.vforce]), ...tk]); return { rows, bad: checkVouchers(plan, rows, forced) }; };
+  const picked = bg => { if (!vch) return [...add, ...ticked(bg)]; const { rows, bad } = vcheck(bg); return rows.filter(x => !bad.has(x)); };
   const bg = modal(`Check before importing ${MODS[t].nav}`, html, [{ label: 'Cancel' }, { label: 'Import', cls: 'primary', onClick: b => {
     /* the sheet was reloaded while this was open: compare again */
-    if (DB[t] !== plan.base) { toast('The records were just updated from Google Sheets. Please check again.', true); reviewImport(planImport(t, plan.rows, plan.fix)); return; }
+    if (DB[t] !== plan.base) { toast('The records were just updated from Google Sheets. Please check again.', true); reviewImport(planImport(t, plan.rows, plan.fix, plan.links)); return; }
     const pick = picked(b), res = commitImport(plan, pick); saveDB();
     enqueue(res.recs.map(r => opUpsert(t, r)));
     render(); toast(`Imported: ${res.added} added, ${res.updated} updated, ${out.length - pick.length} skipped. Sending to Google Sheets…`);
@@ -1791,10 +1976,27 @@ function reviewImport(plan) {
     const fix = new Map(plan.fix || []); let k = 0;
     iss.forEach((g, i) => { const to = $(`[data-cfix="${i}"]`, bg).value; if (to) { fix.set(g.key, to); k++; } });
     if (!k) return toast('Choose the right name first.', true);
-    bg.remove(); reviewImport(planImport(t, plan.rows, fix));
+    bg.remove(); reviewImport(planImport(t, plan.rows, fix, plan.links));
   };
   const btn = $('footer .primary', bg);
-  const upd = () => { const c = picked(bg).length; btn.disabled = !c; btn.textContent = c ? `Import ${n(c)} ${c > 1 ? 'entries' : 'entry'}` : 'Nothing new to import'; };
+  const showChecks = () => {
+    const { rows, bad } = vcheck(bg), set = new Set(rows);
+    $$('[data-vst]', bg).forEach(el => {
+      const x = out[+el.dataset.vst], b = bad.get(x), es = grpOf(x.r.estimateId);
+      el.innerHTML = !set.has(x) ? '' : b ? b.over ? `<span class="neg">${EXCESS}.</span> ${esc(b.over.short)}.` : `<span class="neg">${esc(b.why)}</span>` : x.kind !== 'new' ? '' : es ? '<span class="badge ok">Within the estimate</span>' : '<span class="badge warn">Without an estimate, not checked</span>';
+    });
+    $$('[data-vnone]', bg).forEach(el => { el.hidden = !!out[+el.dataset.vnone].r.estimateId; });
+    const good = add.filter(x => !bad.has(x)), ex = rows.filter(x => bad.get(x)?.over), un = add.filter(x => bad.has(x) && !bad.get(x).over);
+    $('[data-addn]', bg).textContent = n(good.length) + sum(good);
+    [['exn', ex], ['uln', un]].forEach(([k, l]) => $$(`[data-${k}]`, bg).forEach(el => { el.hidden = !l.length; if (el.tagName === 'DD') el.textContent = n(l.length) + sum(l); }));
+  };
+  if (vch) {
+    const redraw = i => { plan.links.set(i, { est: out[i].r.estimateId, item: out[i].r.itemId }); $(`[data-vitem="${i}"]`, bg).innerHTML = itemOpts(out[i]); };
+    $$('[data-vest]', bg).forEach(el => el.onchange = () => { const i = +el.dataset.vest, es = grpOf(el.value), f = $(`[data-vforce="${i}"]`, bg); setLink(out[i].r, es, es && (matchItem(es, out[i].r.item) || (es.rows.length === 1 ? es.rows[0] : null))); if (f) f.checked = false; redraw(i); });
+    $$('[data-vitem]', bg).forEach(el => el.onchange = () => { const i = +el.dataset.vitem, es = grpOf(out[i].r.estimateId); setLink(out[i].r, es, itemById(es, el.value)); redraw(i); });
+    const va = $('[data-vall]', bg); if (va) va.onclick = () => { $$('[data-vforce]', bg).forEach(c => { if (!out[+c.dataset.vforce].r.estimateId) c.checked = true; }); upd(); };
+  }
+  const upd = () => { if (vch) showChecks(); const c = picked(bg).length; btn.disabled = !c; btn.textContent = c ? `Import ${n(c)} ${c > 1 ? 'entries' : 'entry'}` : 'Nothing new to import'; };
   bg.addEventListener('change', upd); upd();
 }
 
