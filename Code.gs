@@ -21,7 +21,7 @@ const ESTIMATE_FOLDER = 'TCF estimate copies';          // Drive folder for uplo
 const ROLES = { admin: { del: true, verify: true, users: true }, technical: { del: true, verify: true }, dataentry: {} };
 
 /* A login can be limited to deleting in these sheets only, whatever its role (Users & logins > Can delete).
-   DELETE_SOME_USERS have this until the Admin changes it there. */
+   It then cannot delete a verified record either, until the verification is undone. DELETE_SOME_USERS have this until the Admin changes it there. */
 const DELETE_SOME = ['expenditure', 'estimates'];
 const DELETE_SOME_USERS = ['fdoachampet', 'fdoamrabad', 'fdosagar'];
 
@@ -90,7 +90,7 @@ function checkSession_(token) {
   if (p[0] === ADMIN_USER) return p[1] === 'admin' ? { user: p[0], role: 'admin', division: '', del: Object.keys(SHEETS) } : null;
   const u = users_()[p[0]];
   if (!u || u.role !== p[1] || (u.division || '') !== (p[3] || '') || String(u.passAt || '') !== (p[4] || '')) return null;
-  return { user: p[0], role: p[1], division: u.division || '', del: delSheets_(p[0], u) };
+  return { user: p[0], role: p[1], division: u.division || '', del: delSheets_(p[0], u), delSome: delRule_(p[0], u) === 'some' };
 }
 
 function login_(body) {
@@ -181,7 +181,7 @@ function applyOps_(ops, who) {
         if (String(r[rc]).trim() === ref || String(r[idCol]).trim() === ref) stamp = stamp || String(r[vc]).trim();
       });
     }
-    if (stamp && !ROLES[who.role].verify) { refused.push(n); return; }
+    if (stamp && (!ROLES[who.role].verify || (o.del && who.delSome))) { refused.push(n); return; }
     if (o.del) { sh.deleteRow(at + 2); return; }
     const vi = o.headers.map(norm).indexOf('verified');   // only verify_ writes this column
     if (vi >= 0) { o.headers = o.headers.filter(function (h, i) { return i !== vi; }); o.row = o.row.filter(function (v, i) { return i !== vi; }); }
