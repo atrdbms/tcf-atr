@@ -697,15 +697,16 @@ function impKey(t, r) {
 function planImport(t, rows, fix) {
   const { recs, missing, has } = rowsToRecords(t, rows);
   if (!recs.length) throw new Error('No data rows found.');
-  /* fix: component names corrected on the check screen, typed name -> right name */
-  if (fix) recs.forEach(r => { if (fix.has(r.component || '')) r.component = fix.get(r.component || ''); });
+  /* fix: names corrected on the check screen, typed name -> right name */
+  const nc = nameChecker();
+  if (fix) recs.forEach(r => ['component', 'activity'].forEach(f => { const k = nameKey(f, r, nc); if (fix.has(k)) r[f] = fix.get(k); }));
   const noId = new Set(recs.filter(r => r.id === null || isNaN(r.id)));
   relink(t, recs);
   const cur = DB[t], byId = new Map(cur.map(r => [+r.id, r])), used = new Set(), seen = new Set();
-  /* A misspelled component counts as the name it stands for, so a file is still recognised after its entries were corrected */
-  const names = new Map(), list = COMP_TABLES.includes(t) ? components() : [];
-  const canon = c => { if (compOk(c, list)) return c; if (!names.has(c)) names.set(c, compGuess(c, list) || c); return names.get(c); };
-  const keyOf = r => impKey(t, list.length ? { ...r, component: canon(r.component) } : r);
+  /* A misspelled name counts as the name it stands for, so a file is still recognised after its entries were corrected */
+  const named = COMP_TABLES.includes(t) && nc.comps.length > 0, hasAct = FIELDS[t].some(f => f.k === 'activity');
+  const canon = r => { const c = nc.canon(r); return hasAct ? c : { ...c, activity: r.activity }; };
+  const keyOf = r => impKey(t, named ? canon(r) : r);
   const out = recs.map(r => ({ r, key: keyOf(r), old: null, kind: '' }));
   /* 1. rows whose ID is already saved */
   out.forEach(x => {
@@ -713,7 +714,7 @@ function planImport(t, rows, fix) {
     if (seen.has(+x.r.id)) { noId.add(x.r); return; }   /* the same ID twice in one file: compare the later row by its details */
     seen.add(+x.r.id);
     const old = byId.get(+x.r.id); if (!old) return;
-    x.diff = FIELDS[t].filter(f => f.k !== 'id' && has.includes(f.k) && impNorm(t, f.k, x.r[f.k]) !== impNorm(t, f.k, old[f.k]) && !(f.k === 'component' && list.length && canon(x.r.component) === old.component));
+    x.diff = FIELDS[t].filter(f => f.k !== 'id' && has.includes(f.k) && impNorm(t, f.k, x.r[f.k]) !== impNorm(t, f.k, old[f.k]) && !(named && (f.k === 'component' || f.k === 'activity') && canon(x.r)[f.k] === old[f.k]));
     x.old = old; x.kind = x.diff.length ? 'change' : 'same';
     if (x.kind === 'same' || keyOf(old) === x.key) used.add(old);
   });
@@ -746,7 +747,7 @@ function commitImport(plan, pick) {
   return { added, updated, recs };
 }
 
-/* ---------- Component names that are not in the Activities master list (typing mistakes) ---------- */
+/* ---------- Component and activity names that are not in the Activities master list (typing mistakes) ---------- */
 const COMP_TABLES = ['apo', 'expenditure', 'estimates'];
 const compLetters = s => String(s ?? '').toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]/g, '');
 /* Number of letters to add, remove or change to turn a into b */
@@ -755,39 +756,67 @@ function editDist(a, b) {
   for (let i = 1; i <= a.length; i++) { const c = [i]; for (let j = 1; j <= b.length; j++) c[j] = Math.min(p[j] + 1, c[j - 1] + 1, p[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); p = c; }
   return p[b.length];
 }
-/* The master component a typed name most likely stands for, or '' when none is close or two are equally close */
-function compGuess(name, list = components()) {
+/* The name in the list that a typed name most likely stands for, or '' when none is close enough or two are equally close */
+function nameGuess(name, list, min) {
   const n = compLetters(name); if (n.length < 3) return '';
   const sc = list.map(c => { const k = compLetters(c); return { c, s: k === n ? 2 : n.length >= 5 && k.startsWith(n) ? 0.9 : 1 - editDist(n, k) / Math.max(n.length, k.length) }; }).sort((a, b) => b.s - a.s);
-  return sc.length && sc[0].s >= 0.6 && !(sc[1] && sc[1].s === sc[0].s) ? sc[0].c : '';
+  return sc.length && sc[0].s >= min && !(sc[1] && sc[1].s === sc[0].s) ? sc[0].c : '';
 }
-const compOk = (c, list = components()) => !list.length || list.includes(c);
-/* Records whose component is not in the master list, one group for each typed name, most used first */
-function compIssues(recs) {
-  const list = components(), m = new Map();
-  recs.forEach(r => { if (compOk(r.component, list)) return; const k = r.component || ''; if (!m.has(k)) m.set(k, { name: k, guess: compGuess(k, list), recs: [] }); m.get(k).recs.push(r); });
-  return [...m.values()].sort((a, b) => b.recs.length - a.recs.length);
+/* Checks names against the master list as it is now; each typed name is looked up only once.
+   Many activities begin alike ("Wages to …"), so an activity must be closer than a component to be suggested. */
+function nameChecker() {
+  const comps = components(), acts = new Map(), memo = new Map();
+  DB.activities.forEach(a => { if (!acts.has(a.component)) acts.set(a.component, []); acts.get(a.component).push(a.activity); });
+  const guess = (key, f) => { if (!memo.has(key)) memo.set(key, f()); return memo.get(key); };
+  const compOk = c => !comps.length || comps.includes(c);
+  const compGuess = c => guess('c|' + c, () => nameGuess(c, comps, 0.6));
+  const comp = c => compOk(c) ? c : compGuess(c) || c;                      /* the component a typed name stands for */
+  const actList = c => uniq(acts.get(comp(c)) || []).sort();                /* empty when the component itself is unknown */
+  const actOk = r => { const l = acts.get(comp(r.component)); return !l || l.includes(r.activity) || (!r.activity && !!r.estimateId); };   /* entries against an estimate have no activity */
+  const actGuess = r => guess('a|' + comp(r.component) + '|' + r.activity, () => nameGuess(r.activity, actList(r.component), 0.75));
+  /* the same record with both names as they should be, used to compare records */
+  const canon = r => ({ ...r, component: comp(r.component), activity: actOk(r) ? r.activity : actGuess(r) || r.activity });
+  return { comps, compOk, compGuess, comp, actList, actOk, actGuess, canon };
 }
+const nameKey = (f, r, nc) => JSON.stringify(f === 'component' ? [f, r.component || ''] : [f, nc.comp(r.component || ''), r.activity || '']);
+/* Records whose component or activity is not in the master list, one group for each typed name, most used first */
+function nameIssues(t, recs) {
+  const nc = nameChecker(), m = new Map();
+  if (!nc.comps.length || !COMP_TABLES.includes(t)) return [];
+  const add = (f, r, mk) => { const k = nameKey(f, r, nc); if (!m.has(k)) m.set(k, { f, key: k, name: r[f] || '', recs: [], ...mk() }); m.get(k).recs.push(r); };
+  const hasAct = FIELDS[t].some(f => f.k === 'activity');
+  recs.forEach(r => {
+    if (!nc.compOk(r.component)) add('component', r, () => ({ opts: nc.comps, guess: nc.compGuess(r.component || '') }));
+    if (hasAct && !nc.actOk(r)) add('activity', r, () => {
+      const under = uniq(DB.activities.filter(a => low(a.activity) === low(r.activity)).map(a => a.component)).filter(c => c !== nc.comp(r.component));
+      return { comp: nc.comp(r.component), opts: nc.actList(r.component), guess: under.length ? '' : nc.actGuess(r), under };
+    });
+  });
+  return [...m.values()].sort((a, b) => (a.f === 'activity') - (b.f === 'activity') || b.recs.length - a.recs.length);
+}
+const nIssueRecs = iss => new Set(iss.flatMap(g => g.recs)).size;
+const issueLabel = g => `${g.f === 'component' ? 'Component' : 'Activity'}: ${g.name || '(blank)'}`;
 /* Table of the typed names, with a list to choose the right name from */
-function compIssueTable(iss, act) {
-  const list = components(), where = r => r.voucherNo ? 'Voucher ' + r.voucherNo : r.id ? 'ID ' + r.id : '';
-  return `<div class="table-wrap" style="max-height:320px"><table class="data"><thead><tr><th class="nosort">Component as typed</th><th class="nosort">Right name</th><th class="nosort num">Entries</th><th class="nosort num">Amount</th><th class="nosort">Found in</th>${act ? '<th class="nosort"></th>' : ''}</tr></thead><tbody>${iss.map((g, i) => { const w = uniq(g.recs.map(where)); return `<tr><td><b>${esc(g.name) || '(blank)'}</b></td><td><select data-cfix="${i}" aria-label="Right name for ${esc(g.name) || 'blank component'}"><option value="">Keep as typed</option>${list.map(c => opt(c, g.guess)).join('')}</select>${g.guess ? '' : '<br><span class="hint">No close match. Please choose.</span>'}</td><td class="num">${nf0.format(g.recs.length)}</td><td class="num">${inr(sumBy(g.recs, 'fin'))}</td><td>${esc(w.slice(0, 5).join(', '))}${w.length > 5 ? ` and ${nf0.format(w.length - 5)} more` : ''}</td>${act ? act(g, i) : ''}</tr>`; }).join('')}</tbody></table></div>`;
+function nameIssueTable(iss, act) {
+  const where = r => r.voucherNo ? 'Voucher ' + r.voucherNo : r.id ? 'ID ' + r.id : '';
+  return `<div class="table-wrap" style="max-height:320px"><table class="data"><thead><tr><th class="nosort">Name as typed</th><th class="nosort">Right name</th><th class="nosort num">Entries</th><th class="nosort num">Amount</th><th class="nosort">Found in</th>${act ? '<th class="nosort"></th>' : ''}</tr></thead><tbody>${iss.map((g, i) => { const w = uniq(g.recs.map(where)); return `<tr><td><b>${esc(g.name) || '(blank)'}</b><br><span class="hint">${g.f === 'component' ? 'Component' : 'Activity under ' + esc(g.comp)}</span></td><td><select data-cfix="${i}" style="max-width:300px" aria-label="Right name for ${esc(g.name) || 'blank ' + g.f}"><option value="">Keep as typed</option>${g.opts.map(c => opt(c, g.guess)).join('')}</select>${g.guess ? '' : `<br><span class="hint">${g.under?.length ? `In the master list this activity is under ${esc(g.under.join(', '))}.` : 'No close match. Please choose.'}</span>`}</td><td class="num">${nf0.format(g.recs.length)}</td><td class="num">${inr(sumBy(g.recs, 'fin'))}</td><td>${esc(w.slice(0, 5).join(', '))}${w.length > 5 ? ` and ${nf0.format(w.length - 5)} more` : ''}</td>${act ? act(g, i) : ''}</tr>`; }).join('')}</tbody></table></div>`;
 }
 /* Expenditure page: lists the wrong names. An entry changes only when "Correct" is pressed. */
-function openCompCheck() {
-  const iss = compIssues(DB.expenditure), nAll = nf0.format(DB.expenditure.length);
-  if (!components().length) return modal('Check component names', '<p>The Activities master list is not loaded yet, so the names cannot be checked. Please wait for the sync to finish and try again.</p>', null, 'sm');
-  if (!iss.length) return modal('Check component names', `<p>${DB.expenditure.length ? `All ${nAll} saved expenditure entries use a component name from the Activities master list. No spelling mistakes found.` : 'There are no expenditure entries to check.'}</p>`, null, 'sm');
-  const bg = modal('Check component names', `<p>These component names are not in the Activities master list. All ${nAll} saved entries of every year were checked. Nothing changes until you press <b>Correct</b>.</p>${compIssueTable(iss, (g, i) => `<td class="nowrap"><button class="btn small" data-cshow="${i}">Show entries</button> <button class="btn small primary" data-cgo="${i}">Correct</button></td>`)}`, null, 'wide');
-  const pick = i => $(`[data-cfix="${i}"]`, bg).value;
-  $$('[data-cshow]', bg).forEach(b => b.onclick = () => { const s = state('expenditure'); s.q = ''; s.f = { compname: iss[+b.dataset.cshow].name || '(blank)' }; s.page = 1; ST.expTab = 'entries'; bg.remove(); render(); });
+function openNameCheck() {
+  const T = 'Check component and activity names', iss = nameIssues('expenditure', DB.expenditure), nAll = nf0.format(DB.expenditure.length);
+  if (!components().length) return modal(T, '<p>The Activities master list is not loaded yet, so the names cannot be checked. Please wait for the sync to finish and try again.</p>', null, 'sm');
+  if (!iss.length) return modal(T, `<p>${DB.expenditure.length ? `All ${nAll} saved expenditure entries use component and activity names from the Activities master list. No spelling mistakes found.` : 'There are no expenditure entries to check.'}</p>`, null, 'sm');
+  const bg = modal(T, `<p>These names are not in the Activities master list. All ${nAll} saved entries of every year were checked. Nothing changes until you press <b>Correct</b>.</p>${nameIssueTable(iss, (g, i) => `<td class="nowrap"><button class="btn small" data-cshow="${i}">Show entries</button> <button class="btn small primary" data-cgo="${i}">Correct</button></td>`)}`, null, 'wide');
+  $$('[data-cshow]', bg).forEach(b => b.onclick = () => { const s = state('expenditure'); s.q = ''; s.f = { names: issueLabel(iss[+b.dataset.cshow]) }; s.page = 1; ST.expTab = 'entries'; bg.remove(); render(); });
   $$('[data-cfix]', bg).forEach(x => { const u = () => { $(`[data-cgo="${x.dataset.cfix}"]`, bg).disabled = !x.value; }; x.onchange = u; u(); });
   $$('[data-cgo]', bg).forEach(b => b.onclick = () => {
-    const from = iss[+b.dataset.cgo].name, to = pick(b.dataset.cgo); if (!to) return;
+    const g = iss[+b.dataset.cgo], to = $(`[data-cfix="${b.dataset.cgo}"]`, bg).value; if (!to) return;
     /* looked up again: the sheet may have been reloaded while this was open */
-    const recs = DB.expenditure.filter(r => (r.component || '') === from);
-    recs.forEach(r => { r.component = to; }); saveDB(); enqueue(recs.map(r => opUpsert('expenditure', r)));
-    toast(`${nf0.format(recs.length)} entr${recs.length === 1 ? 'y' : 'ies'} corrected to ${to}.`); bg.remove(); render(); if (compIssues(DB.expenditure).length) openCompCheck();
+    const recs = nameIssues('expenditure', DB.expenditure).find(x => x.key === g.key)?.recs || [];
+    recs.forEach(r => { r[g.f] = to; });
+    if (g.f === 'activity') relink('expenditure', recs);   /* the right activity can now be linked to its APO work */
+    saveDB(); enqueue(recs.map(r => opUpsert('expenditure', r)));
+    toast(`${nf0.format(recs.length)} entr${recs.length === 1 ? 'y' : 'ies'} corrected to ${to}.`); bg.remove(); render(); if (nameIssues('expenditure', DB.expenditure).length) openNameCheck();
   });
 }
 
@@ -828,7 +857,7 @@ const MODS = {
   expenditure: {
     title: 'Expenditure', nav: 'Expenditure', n: '2',
     intro: 'Spending recorded against sanctioned estimates. Pick the estimate and the component, range and work name are filled in for you, with the remaining balance of the estimate shown. Older entries stay linked to their APO work.',
-    filters: ['year', 'division', 'range', 'component', 'month', 'link', 'compname'],
+    filters: ['year', 'division', 'range', 'component', 'month', 'link', 'names'],
     search: ['work', 'activity', 'soNo', 'voucherNo', 'remarks', 'id'],
     cols: [
       { k: 'id', h: 'ID', cls: 'nowrap' }, { k: 'year', h: 'Year', cls: 'nowrap' }, { k: 'month', h: 'Month', sortBy: r => monthIdx(r.month) },
@@ -985,7 +1014,8 @@ const FILTER_DEF = {
   range: { label: 'Range', opts: s => s.f.division ? rangesOf(s.f.division) : uniq(Object.keys(CFG.divisions).flatMap(rangesOf)), test: (r, v) => r.range === v },
   component: { label: 'Component', opts: () => components(), test: (r, v) => r.component === v },
   activity: { label: 'Activity', opts: s => uniq(DB.activities.filter(a => !s.f.component || a.component === s.f.component).map(a => a.activity)).sort(), test: (r, v) => r.activity === v },
-  compname: { label: 'Component spelling', opts: () => ['Not in master list', ...compIssues(DB.expenditure).map(g => g.name || '(blank)')], test: (r, v) => v === 'Not in master list' ? !compOk(r.component) : (r.component || '(blank)') === v },
+  names: { label: 'Spelling', opts: () => { const iss = nameIssues('expenditure', DB.expenditure); return ['Not in master list', ...uniq(iss.map(issueLabel))]; },
+    rows: v => new Set(nameIssues('expenditure', DB.expenditure).filter(g => v === 'Not in master list' || issueLabel(g) === v).flatMap(g => g.recs)) },
   month: { label: 'Month', opts: () => CFG.months, test: (r, v) => r.month === v },
   mode: { label: 'Mode', opts: () => uniq([...CFG.modes, ...DB.receipts.map(r => r.mode)]), test: (r, v) => r.mode === v },
   revitem: { label: 'Revenue item', opts: s => uniq(DB.revenueItems.filter(i => (!s.f.division || i.division === s.f.division) && (!s.f.range || i.range === s.f.range)).map(i => i.activity)).sort(), test: (r, v) => r.activity === v },
@@ -996,7 +1026,9 @@ const FILTER_DEF = {
 };
 function filtered(key, t) {
   const m = MODS[key], s = state(key), q = low(s.q);
-  let rows = (MODS[key]?.rows?.() || DB[t]).filter(r => Object.entries(s.f).every(([k, v]) => !v || FILTER_DEF[k].test(r, v)));
+  /* a filter has either a test for one record, or a function that gives the matching records */
+  const fs = Object.entries(s.f).filter(([, v]) => v).map(([k, v]) => { const d = FILTER_DEF[k]; if (!d.rows) return r => d.test(r, v); const set = d.rows(v); return r => set.has(r); });
+  let rows = (MODS[key]?.rows?.() || DB[t]).filter(r => fs.every(f => f(r)));
   if (q) rows = rows.filter(r => m.search.some(k => low(r[k]).includes(q)));
   if (s.sort) {
     const c = m.cols.find(c => c.k === s.sort.k); const g = c?.sortBy || c?.calc || (r => r[s.sort.k]);
@@ -1738,9 +1770,9 @@ function reviewImport(plan) {
   const cell = (k, v) => { const f = FIELDS[t].find(y => y.k === k); return f.t === 'money' ? inr(v) : f.t === 'date' ? fmtDate(v) : f.t === 'bool' ? (v ? 'Yes' : 'No') : esc(v ?? '') || '—'; };
   const table = (list, last, note, tick) => `<div class="table-wrap" style="max-height:260px"><table class="data"><thead><tr>${tick ? '<th class="nosort"></th>' : ''}${cols.map(c => `<th class="nosort${c.money ? ' num' : ''}">${esc(c.h)}</th>`).join('')}${last ? `<th class="nosort">${last}</th>` : ''}</tr></thead><tbody>${list.map(x => `<tr>${tick ? `<td><input type="checkbox" data-i="${out.indexOf(x)}" aria-label="Import this row"${x.kind === 'change' ? ' checked' : ''}></td>` : ''}${cols.map(c => `<td class="${c.money ? 'num' : c.date ? 'nowrap' : ''}">${cell(c.k, x.r[c.k])}</td>`).join('')}${last ? `<td>${note(x)}</td>` : ''}</tr>`).join('')}</tbody></table></div>`;
   const add = of('new'), chg = of('change'), same = of('same'), dup = out.filter(x => x.kind === 'saved' || x.kind === 'twin');
-  /* rows that would be saved (or can be ticked) with a component that is not in the master list */
-  const iss = COMP_TABLES.includes(t) ? compIssues(out.filter(x => x.kind !== 'same').map(x => x.r)) : [], nIss = iss.reduce((s, g) => s + g.recs.length, 0);
-  const html = `${iss.length ? `<div class="notice bad"><b>${n(nIss)} row${nIss > 1 ? 's have' : ' has'} a component name that is not in the Activities master list.</b> Check the right names below and press <b>Correct these names</b>, or correct the file and import it again.</div>${compIssueTable(iss)}<p style="margin:10px 0 16px"><button class="btn primary" data-compfix>Correct these names</button></p>` : ''}${missing.length ? `<div class="notice">Columns not found in the file: ${esc(missing.join(', '))}.</div>` : ''}
+  /* rows that would be saved (or can be ticked) with a name that is not in the master list */
+  const iss = nameIssues(t, out.filter(x => x.kind !== 'same').map(x => x.r)), nIss = nIssueRecs(iss);
+  const html = `${iss.length ? `<div class="notice bad"><b>${n(nIss)} row${nIss > 1 ? 's have' : ' has'} a component or activity name that is not in the Activities master list.</b> Check the right names below and press <b>Correct these names</b>, or correct the file and import it again.</div>${nameIssueTable(iss)}<p style="margin:10px 0 16px"><button class="btn primary" data-compfix>Correct these names</button></p>` : ''}${missing.length ? `<div class="notice">Columns not found in the file: ${esc(missing.join(', '))}.</div>` : ''}
     <dl class="kv"><dt>New, will be added</dt><dd>${n(add.length)}${sum(add)}</dd><dt>Already saved, will be skipped</dt><dd>${n(same.length + dup.filter(x => x.kind === 'saved').length)}</dd>
     ${dup.some(x => x.kind === 'twin') ? `<dt>Repeated inside the file, will be skipped</dt><dd>${n(dup.filter(x => x.kind === 'twin').length)}</dd>` : ''}${chg.length ? `<dt>Same ID, different details</dt><dd>${n(chg.length)}</dd>` : ''}</dl>
     ${chg.length ? `<h4>Changes to saved entries</h4><p class="hint">These IDs are already saved with different details. Untick a row to keep the saved entry as it is.</p>${table(chg, 'What changes', x => `<b>ID ${esc(x.old.id)}</b><br>` + x.diff.map(f => `${esc(f.label || f.h)}: ${cell(f.k, x.old[f.k])} → ${cell(f.k, x.r[f.k])}`).join('<br>'), true)}` : ''}
@@ -1757,7 +1789,7 @@ function reviewImport(plan) {
   const cf = $('[data-compfix]', bg);
   if (cf) cf.onclick = () => {
     const fix = new Map(plan.fix || []); let k = 0;
-    iss.forEach((g, i) => { const to = $(`[data-cfix="${i}"]`, bg).value; if (to) { fix.set(g.name, to); k++; } });
+    iss.forEach((g, i) => { const to = $(`[data-cfix="${i}"]`, bg).value; if (to) { fix.set(g.key, to); k++; } });
     if (!k) return toast('Choose the right name first.', true);
     bg.remove(); reviewImport(planImport(t, plan.rows, fix));
   };
@@ -1776,9 +1808,9 @@ function pageModule(key) {
     const etabs = key === 'estimates' ? `<div class="tabs" role="tablist"><button class="${ST.estTab !== 'cmp' ? 'on' : ''}" data-tab="entries">Estimates</button><button class="${ST.estTab === 'cmp' ? 'on' : ''}" data-tab="cmp">Estimates against APO (component-wise)</button></div>` : '';
     if (key === 'estimates' && ST.estTab === 'cmp') { main.innerHTML = head() + etabs + estimateCompView(); bindHead(); bindTabs(); return; }
     const unl = key === 'expenditure' ? DB.expenditure.filter(e => !expLinked(e)) : [];
-    const bad = key === 'expenditure' ? compIssues(DB.expenditure).reduce((s, g) => s + g.recs.length, 0) : 0;
+    const bad = key === 'expenditure' ? nIssueRecs(nameIssues('expenditure', DB.expenditure)) : 0;
     main.innerHTML = head() + tabs + etabs +
-      (bad ? `<div class="notice bad">${nf0.format(bad)} expenditure entr${bad > 1 ? 'ies have' : 'y has'} a component name that is not in the Activities master list, usually a spelling mistake. <button class="btn small" data-compchk>See the names</button></div>` : '') +
+      (bad ? `<div class="notice bad">${nf0.format(bad)} expenditure entr${bad > 1 ? 'ies have' : 'y has'} a component or activity name that is not in the Activities master list, usually a spelling mistake. <button class="btn small" data-compchk>See the names</button></div>` : '') +
       (unl.length ? `<div class="notice">${nf0.format(unl.length)} expenditure entr${unl.length > 1 ? 'ies' : 'y'} (${inr(unl.reduce((s, e) => s + num(e.fin), 0))}) are not linked to an estimate or an APO work. Use the <b>Linked to</b> filter → “Not linked” to review them.</div>` : '') +
       `<div class="card">${filterBar(key)}${tableHTML(key, rows)}</div>`;
     bindHead(); bindTabs();
@@ -1787,8 +1819,8 @@ function pageModule(key) {
     if (keepFocus) { const q = $('[data-q]', main); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
   };
   const head = () => `<div class="page-head"><div><h2>${esc(m.title)}</h2><p>${esc(m.intro || '')}</p></div>
-    <div class="actions"><button class="btn primary" data-new>＋ New ${esc(m.master ? m.nav.replace(/s$/, '') : 'entry')}</button>${key === 'expenditure' ? '<button class="btn gold" data-vscan>Upload scanned vouchers</button><button class="btn" data-compchk>Check component names</button>' : ''}<button class="btn" data-exp>Export CSV</button>${can('imp') ? '<button class="btn" data-imp>Import CSV</button>' : ''}</div></div>`;
-  const bindHead = () => { $('[data-new]', main).onclick = () => openForm(t); $('[data-exp]', main).onclick = () => moduleExport(key, t); const vs = $('[data-vscan]', main); if (vs) vs.onclick = openVoucherScan; $$('[data-compchk]', main).forEach(b => b.onclick = openCompCheck); const im = $('[data-imp]', main); if (im) im.onclick = () => moduleImport(t); };
+    <div class="actions"><button class="btn primary" data-new>＋ New ${esc(m.master ? m.nav.replace(/s$/, '') : 'entry')}</button>${key === 'expenditure' ? '<button class="btn gold" data-vscan>Upload scanned vouchers</button><button class="btn" data-compchk>Check spelling</button>' : ''}<button class="btn" data-exp>Export CSV</button>${can('imp') ? '<button class="btn" data-imp>Import CSV</button>' : ''}</div></div>`;
+  const bindHead = () => { $('[data-new]', main).onclick = () => openForm(t); $('[data-exp]', main).onclick = () => moduleExport(key, t); const vs = $('[data-vscan]', main); if (vs) vs.onclick = openVoucherScan; $$('[data-compchk]', main).forEach(b => b.onclick = openNameCheck); const im = $('[data-imp]', main); if (im) im.onclick = () => moduleImport(t); };
   const bindTabs = () => $$('[data-tab]', main).forEach(b => b.onclick = () => { if (key === 'estimates') ST.estTab = b.dataset.tab; else ST.expTab = b.dataset.tab; draw(); });
   draw();
 }
