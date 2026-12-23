@@ -2629,7 +2629,8 @@ async function autoPull(force) {
     if (AUTH !== me) { SYNC.busy = false; if (AUTH) autoPull(true); return; }
     if (queue().length) { SYNC.busy = false; return; }
     ['activities', 'revenueItems', 'apo', 'expenditure', 'receipts', 'cheques'].forEach(t => {
-      if (myDiv() && j.data[t] && j.data[t].length < 2) DB[t] = [];   /* nothing entered for this division yet */
+      /* Only the header row: nothing entered for this division yet, or (records, not master lists) every row was deleted in the sheet */
+      if (j.data[t] && j.data[t].length < 2 && (myDiv() || (j.data[t].length && !['activities', 'revenueItems'].includes(t)))) DB[t] = [];
       else if (j.data[t] && j.data[t].length) importInto(t, j.data[t], 'replace');
     });
     /* Estimates may be empty (header row only): the sheet is the source of truth */
