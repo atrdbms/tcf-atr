@@ -661,12 +661,14 @@ const SHEET_ORDER = {
 };
 const orderedFields = t => SHEET_ORDER[t] ? SHEET_ORDER[t].map(k => FIELDS[t].find(f => f.k === k)) : FIELDS[t];
 function exportRows(t, recs, forSheet) { const fs = orderedFields(t); return [fs.map(f => f.h), ...recs.map(r => toSheetRow(t, r, forSheet, fs))]; }
+/* "Fin (Rs)", "Fin (₹)" and "Fin in Rupees" are the column Fin. A heading in lakhs is not: its amounts are not in rupees */
+const noRs = h => h.replace(/[\s_]*(\(\s*(in )?(rs\.?|₹|inr|rupees)\s*\)|\b(in )?(rs\.?|inr|rupees)|₹)$/, '');
 /* 2-D rows (with header) -> records. Matches columns by header name. */
 function rowsToRecords(t, rows) {
   if (!rows.length) return { recs: [], missing: [], has: [] };
   const head = rows[0].map(h => low(h));
   const idx = {}; const missing = [];
-  FIELDS[t].forEach(f => { const names = [f.h, ...(f.aka || [])].map(low); const i = head.findIndex(h => names.includes(h)); if (i >= 0) idx[f.k] = i; else if (!['hidden', 'ro'].includes(f.t) && f.k !== 'apoId' && !['estimateId', 'itemId', 'revenueItemId'].includes(f.k)) missing.push(f.h); });
+  FIELDS[t].forEach(f => { const names = [f.h, ...(f.aka || [])].map(low); let i = head.findIndex(h => names.includes(h)); if (i < 0 && f.t === 'money') i = head.findIndex(h => names.includes(noRs(h))); if (i >= 0) idx[f.k] = i; else if (!['hidden', 'ro'].includes(f.t) && f.k !== 'apoId' && !['estimateId', 'itemId', 'revenueItemId'].includes(f.k)) missing.push(f.h); });
   const recs = rows.slice(1).map(r => {
     const o = {};
     FIELDS[t].forEach(f => {
@@ -2155,9 +2157,10 @@ function refuseFile(plan) {
       <div class="table-wrap" style="max-height:260px"><table class="data"><thead><tr><th class="nosort">Entry in the file</th><th class="nosort">Division</th><th class="nosort">Range</th></tr></thead><tbody>${plan.other.slice(0, 200).map(w => `<tr><td>${w.row}</td><td class="neg">${esc(w.r.division)}</td><td>${esc(w.r.range) || '—'}</td></tr>`).join('')}</tbody></table></div>`, [{ label: 'OK', cls: 'primary' }]);
     return true;
   }
-  const wrong = badRows(plan), need = IMP_NEED[plan.t];
+  const wrong = badRows(plan), need = IMP_NEED[plan.t], gone = need ? need.cols.map(c => c[1]).filter(h => plan.missing.includes(h)) : [];
   if (!wrong.length) return false;
   modal('Not correct entry', `<div class="notice bad"><b>Not correct entry, please import correct ${need.word}.</b> Nothing was imported.</div>
+    ${gone.length ? `<div class="notice bad">The file has no column named ${gone.map(h => `<b>${esc(h)}</b>`).join(', ')}. Check the headings in the first row of the file.</div>` : ''}
     <p>Every row needs: ${need.cols.map(([l, h]) => `${l} (column <b>${h}</b>)`).join(', ')}. ${nf0.format(wrong.length)} of ${nf0.format(plan.out.length)} row${plan.out.length > 1 ? 's' : ''} in this file ${wrong.length > 1 ? 'do' : 'does'} not have all of them:</p>
     <div class="table-wrap" style="max-height:260px"><table class="data"><thead><tr><th class="nosort">Entry in the file</th><th class="nosort">Division, range</th><th class="nosort">Missing</th></tr></thead><tbody>${wrong.slice(0, 200).map(w => `<tr><td>${w.row}</td><td>${esc([w.r.division, w.r.range].filter(Boolean).join(', ')) || '—'}</td><td class="neg">${w.miss.join(', ')}</td></tr>`).join('')}</tbody></table></div>`, [{ label: 'OK', cls: 'primary' }]);
   return true;
