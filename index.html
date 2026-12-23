@@ -110,6 +110,7 @@ table.data td.act{white-space:nowrap;text-align:right}
 .badge.info{background:#e3eef7;color:var(--info)}
 .tickbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;font-size:13px}
 .tickbar label{display:flex;align-items:center;gap:7px;cursor:pointer}
+.tickbar select{font:inherit;padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:#fff}
 input.tick{width:18px;height:18px;margin:0 4px 0 0;vertical-align:middle;accent-color:var(--forest);cursor:pointer}
 .pager{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:10px;color:var(--muted);font-size:12px}
 .pager .pg{display:flex;gap:6px;align-items:center}
@@ -328,7 +329,7 @@ const CFG = {
   modes: ['Cash', 'Online', 'Cheque', 'DD'],
   schemes: ['CAMPA', 'CAMPA NPV', 'CSS-PT', 'BL', 'AFFORESTATION', 'DET scheme'],
   months: ['April','May','June','July','August','September','October','November','December','January','February','March'],
-  pageSize: 50,
+  pageSizes: [50, 100, 500],   /* records on one page of a list; the first is the default */
   storageKey: 'tcf_atr_db_v1',
   /* Automatic Google Sheets sync: paste the Apps Script web app URL (ending in /exec) and its token here
      so every computer that opens the site syncs without any setup. Can also be set per browser in Data & sync. */
@@ -1226,11 +1227,12 @@ function bindFilters(root, key, rerender) {
 }
 
 /* ======================= TABLE ======================= */
+const pageSize = s => s.size || CFG.pageSizes[0];
 function tableHTML(key, rows, opts = {}) {
   const cols = colsOf(key), s = state(key), ver = verifyOn(key) && can('verify');
-  const total = rows.length, pages = Math.max(1, Math.ceil(total / CFG.pageSize));
+  const size = pageSize(s), total = rows.length, pages = Math.max(1, Math.ceil(total / size));
   if (s.page > pages) s.page = pages;
-  const pageRows = opts.all ? rows : rows.slice((s.page - 1) * CFG.pageSize, s.page * CFG.pageSize);
+  const pageRows = opts.all ? rows : rows.slice((s.page - 1) * size, s.page * size);
   const nPend = pageRows.filter(r => !isVerified(r)).length;
   const val = (c, r) => c.calc ? c.calc(r) : r[c.k];
   const cell = (c, r) => {
@@ -1245,12 +1247,12 @@ function tableHTML(key, rows, opts = {}) {
   };
   const sums = cols.map(c => c.sum ? rows.reduce((a, r) => a + num(val(c, r)), 0) : null);
   const firstSum = sums.findIndex(x => x !== null);
-  return `${ver && nPend ? `<div class="tickbar"><label><input type="checkbox" class="tick" data-tickall> Tick all ${nPend} pending on this page</label><button class="btn small primary" data-verifyticked></button><button class="btn small" data-untick>Clear ticks</button></div>` : ''}<div class="table-wrap" style="max-height:${opts.maxH || '68vh'}"><table class="data">
+  return `${(ver && nPend) || (total > CFG.pageSizes[0] && !opts.all) ? `<div class="tickbar"><label>Show <select data-size>${CFG.pageSizes.map(n => opt(n, size, n === CFG.pageSizes[0] ? n : `1 to ${n}`)).join('')}</select> records</label>${ver && nPend ? `<label><input type="checkbox" class="tick" data-tickall> Tick all ${nPend} pending on this page</label><button class="btn small primary" data-verifyticked></button><button class="btn small" data-untick>Clear ticks</button>` : ''}</div>` : ''}<div class="table-wrap" style="max-height:${opts.maxH || '68vh'}"><table class="data">
     <thead><tr>${cols.map(c => `<th class="${c.money || c.numc ? 'num' : ''}" data-sort="${c.k}" aria-sort="${s.sort?.k === c.k ? (s.sort.dir > 0 ? 'ascending' : 'descending') : 'none'}">${esc(c.h)}<span class="arr">${s.sort?.k === c.k ? (s.sort.dir > 0 ? '▲' : '▼') : '↕'}</span></th>`).join('')}<th class="nosort act"><span class="sr-only">Actions</span></th></tr></thead>
     <tbody>${pageRows.length ? pageRows.map(r => `<tr>${cols.map(c => cell(c, r)).join('')}<td class="act">${isLocked(key, r) ? `<button class="btn small" data-view="${esc(r.id)}">View</button> ` : canChange(key) ? `<button class="btn small" data-edit="${esc(r.id)}">Edit</button> ` : ''}${key === 'revenueItems' && canDel(key) ? `<button class="btn small" data-merge="${esc(r.id)}" title="Move all receipts of this item to another item and remove this one">Merge into…</button> ` : ''}${canDelRec(key, r) && canChange(key) ? `<button class="btn small danger" data-del="${esc(r.id)}" aria-label="Delete record ${esc(r.id)}">✕</button>` : ''}</td></tr>`).join('') : `<tr><td colspan="${cols.length + 1}" class="empty">No records match these filters.</td></tr>`}</tbody>
     ${firstSum >= 0 && total ? `<tfoot><tr>${cols.map((c, i) => i === 0 ? `<td colspan="1">Total (${nf0.format(total)} rec.)</td>` : sums[i] !== null ? `<td class="num${c.signed && sums[i] < 0 ? ' neg' : ''}">${inr(sums[i])}</td>` : '<td></td>').join('')}<td></td></tr></tfoot>` : ''}
   </table></div>
-  ${opts.all ? '' : `<div class="pager"><span>Showing ${total ? (s.page - 1) * CFG.pageSize + 1 : 0}–${Math.min(total, s.page * CFG.pageSize)} of ${nf0.format(total)} records</span>
+  ${opts.all ? '' : `<div class="pager"><span>Showing ${total ? (s.page - 1) * size + 1 : 0}–${Math.min(total, s.page * size)} of ${nf0.format(total)} records</span>
     <span class="pg"><button class="btn small" data-pg="-1" ${s.page <= 1 ? 'disabled' : ''}>‹ Prev</button> Page ${s.page} of ${pages} <button class="btn small" data-pg="1" ${s.page >= pages ? 'disabled' : ''}>Next ›</button></span></div>`}`;
 }
 /* Ticked records stay ticked on the other pages of the list, but only those that the filters still show are verified */
@@ -1273,6 +1275,7 @@ function bindTicks(root, key, t) {
 function bindTable(root, key, t, rerender) {
   const s = state(key);
   $$('th[data-sort]', root).forEach(th => th.onclick = () => { const k = th.dataset.sort; s.sort = s.sort?.k === k ? (s.sort.dir > 0 ? { k, dir: -1 } : null) : { k, dir: 1 }; rerender(); });
+  const ps = $('[data-size]', root); if (ps) ps.onchange = () => { const first = (s.page - 1) * pageSize(s); s.size = +ps.value; s.page = Math.floor(first / s.size) + 1; rerender(); };
   $$('[data-pg]', root).forEach(b => b.onclick = () => { s.page += +b.dataset.pg; rerender(); });
   const findRec = id => MODS[t].find ? MODS[t].find(id) : DB[t].find(r => String(r.id) === id);
   $$('[data-edit]', root).forEach(b => b.onclick = () => openForm(t, findRec(b.dataset.edit)));
