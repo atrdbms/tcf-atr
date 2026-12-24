@@ -2857,14 +2857,14 @@ function repFiltersText(F) {
   return p.join(' · ');
 }
 function reportHTML(rep, F, S) {
-  const imgs = $$('.brand img').map(i => i.src);
+  const imgs = $$('.brand img:not(.rising)').map(i => i.src);
   const now = new Date().toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
   const sec = S.map(s => `<h4>${esc(s.heading)}</h4><table class="rep${s.compact ? ' compact' : ''}"><thead><tr>${s.cols.map(c => `<th class="${c.money || c.num || c.pct ? 'num' : ''}">${esc(c.h)}</th>`).join('')}</tr></thead>
     <tbody>${s.rows.length ? s.rows.map(r => `<tr>${s.cols.map((c, i) => `<td class="${c.money || c.num || c.pct ? 'num' : ''}${c.wrap ? ' wrap' : ''}${c.money && num(r[i]) < 0 ? ' neg' : ''}">${repCell(c, r[i])}</td>`).join('')}</tr>`).join('') : `<tr><td colspan="${s.cols.length}" class="empty">No records for this selection.</td></tr>`}</tbody>
     ${s.total && s.rows.length ? `<tfoot><tr>${s.cols.map((c, i) => `<td class="${c.money || c.num || c.pct ? 'num' : ''}">${typeof s.total[i] === 'number' && !c.money && !c.num && !c.pct ? esc(s.total[i]) : repCell(c, s.total[i]) || esc(s.total[i] ?? '')}</td>`).join('')}</tr></tfoot>` : ''}</table>`).join('');
   const grand = S.grand ? `<div class="rep-grand">${S.grand.map((v, i) => i % 2 ? `<b>${typeof v === 'number' && !/Entries/.test(S.grand[i - 1]) ? inr(v) : nf0.format(v)}</b>` : `<span>${esc(v)}</span>`).join('')}</div>` : '';
   return `<div class="rep-doc" id="repDoc">
-    <div class="rep-head"><img src="${imgs[0] || ''}" alt="Government of Telangana emblem"><img src="${imgs[1] || ''}" alt="Telangana Rising logo"><div><div class="rep-org">Government of Telangana · Forest Department</div><div class="rep-t1">Tiger Conservation Foundation Scheme – Amrabad Tiger Reserve</div><div class="rep-t2">${esc(rep.name)}</div><div class="rep-f">${esc(repFiltersText(F))}</div></div><img src="${imgs[2] || ''}" alt="Amrabad Tiger Reserve logo"></div>
+    <div class="rep-head"><img src="${imgs[0] || ''}" alt="Government of Telangana emblem"><div><div class="rep-org">Government of Telangana · Forest Department</div><div class="rep-t1">Tiger Conservation Foundation Scheme – Amrabad Tiger Reserve</div><div class="rep-t2">${esc(rep.name)}</div><div class="rep-f">${esc(repFiltersText(F))}</div></div><img src="${imgs[1] || ''}" alt="Amrabad Tiger Reserve logo"></div>
     ${sec}${grand}
     <div class="rep-foot"><span>Generated on ${esc(now)} from the TCF Scheme website</span><span class="sig">${F.division ? `Signature of the Forest Divisional Officer, ${esc(F.division)}` : 'Signature of the Accounts Officer / Field Director'}</span></div></div>`;
 }
