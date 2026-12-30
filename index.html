@@ -393,7 +393,7 @@ const FIELDS = {
     { k: 'work', h: 'Name of the work', aka: ['Name of the estimate', 'Estimate_Name', 'Estimate Name'], t: 'hidden' },
     { k: 'soNo', h: 'SO No', t: 'text', label: 'Sanction order (SO No)', full: 1 },
     { k: 'voucherNo', h: 'Voucher No', t: 'text' },
-    { k: 'billNo', h: 'Bill No', aka: ['Bill_No', 'Invoice No', 'Invoice_No'], t: 'text', label: 'Bill / invoice no', optional: 1, help: 'As printed on the bill. For more than one bill, put a comma between them. Used to find the same bill entered twice.' },
+    { k: 'billNo', h: 'Bill No', aka: ['Bill_No', 'Invoice No', 'Invoice_No'], t: 'text', label: 'Bill / invoice no', optional: 1, help: 'Leave blank if there is no bill. For more than one bill, put a comma between them.' },
     { k: 'voucherDate', h: 'Voucher date', t: 'date' },
     { k: 'qty', h: 'Qty', t: 'num', label: 'Quantity (Qty)' },
     { k: 'fin', h: 'Fin', t: 'money', req: 1, label: 'Amount spent – Fin (₹)' },
@@ -1603,6 +1603,8 @@ function openForm(t, existing) {
     if (t === 'expenditure' && !msg && !(existing && +existing.estimateId === +r.estimateId && existing.voucherDate === r.voucherDate && num(existing.fin) === num(r.fin) && String(existing.billNo || '') === String(r.billNo || ''))) {
       const d = sameVouchers(r);
       if (d.entered.length && dupOk !== d.key) { modal('Already entered', `<p>A voucher with the same ${d.bill ? 'bill no and amount' : 'SO No, date, estimate and amount'} is already saved. This entry was <b>not saved</b>.</p>${enteredHTML(d.entered)}<p>If this is another voucher, press Different voucher to save it.</p>`, [{ label: 'Cancel' }, { label: 'Different voucher', cls: 'primary', onClick: () => { dupOk = d.key; if (save() !== false) bg.remove(); } }]); return false; }
+      const near = [...d.other, ...d.itemOther];
+      if (!d.entered.length && near.length && dupOk !== d.key) { modal('Please check: possible duplicate', `<p>The same amount is already saved for this ${d.other.length ? 'SO No on another date' : 'item of work under another SO No'}. This entry was <b>not saved</b> yet.</p>${enteredHTML(near, 'Possible duplicate')}<p>If this is another voucher, such as the next month's wages, press Different voucher to save it.</p>`, [{ label: 'Cancel' }, { label: 'Different voucher', cls: 'primary', onClick: () => { dupOk = d.key; if (save() !== false) bg.remove(); } }]); return false; }
     }
     const blk = !msg && m.block?.(r);
     if (blk) { modal(EXCESS, blk, [{ label: 'OK', cls: 'primary' }], 'sm'); return false; }
@@ -1842,7 +1844,7 @@ function openDuplicates() {
   const T = 'Find duplicate vouchers', all = DB.expenditure, n = nf0.format;
   if (!all.length) return modal(T, '<p>There are no saved vouchers to check.</p>', null, 'sm');
   const gs = findDuplicates(all), noBill = all.filter(r => !billKeys(r.billNo).length).length;
-  const foot = noBill ? `<p class="hint">${n(noBill)} of ${n(all.length)} vouchers have no bill no, so they are compared by item of work, date and amount only.</p>` : '';
+  const foot = noBill ? `<p class="hint">${n(noBill)} of ${n(all.length)} vouchers have no bill no. They are compared by SO No, item of work, date and amount.</p>` : '';
   if (!gs.length) return modal(T, `<p>No duplicates found among ${n(all.length)} saved vouchers.</p>${foot}`, null, 'sm');
   const sure = gs.filter(g => g.sure), look = gs.filter(g => !g.sure), MAX = 200;
   const sect = (h, note, l) => l.length ? `<h4>${h} (${n(l.length)})</h4><p class="hint">${note}</p>${l.slice(0, MAX).map(g => `<div style="margin:0 0 14px"><b>${esc(g.h)}</b>
@@ -1862,11 +1864,15 @@ function sameVouchers(r, scan) {
   const hit = e => (!!r.voucherDate && e.voucherDate === r.voucherDate) || (!!scan && String(e.remarks || '').split(' | ').includes(scan));
   const billed = DB.expenditure.filter(e => +e.id !== +r.id && billMeet(e, r)), bill = billed.filter(e => sameBill(e, r));
   const entered = uniq([...bill, ...like.filter(hit)]);
-  return { entered, bill: bill.length > 0, other: like.filter(e => !entered.includes(e)), billOther: billed.filter(e => !entered.includes(e)), key: JSON.stringify([r.estimateId, r.voucherDate, num(r.fin), r.billNo || '', entered.map(e => +e.id)]) };
+  /* on another date, or the same item of work under another SO No. Vouchers with two different bill numbers are different bills */
+  const twoBills = e => billKeys(e.billNo).length > 0 && billKeys(r.billNo).length > 0 && !billMeet(e, r), itemOf = x => compLetters(itemById(estById(x.estimateId), x.itemId)?.item || x.item || ''), it = itemOf(r);
+  const other = like.filter(e => !entered.includes(e) && !twoBills(e));
+  const itemOther = !it ? [] : DB.expenditure.filter(e => +e.id !== +r.id && sameAmt(e, r) && e.division === r.division && itemOf(e) === it && !entered.includes(e) && !other.includes(e) && !twoBills(e));
+  return { entered, bill: bill.length > 0, other, itemOther, billOther: billed.filter(e => !entered.includes(e)), key: JSON.stringify([r.estimateId, r.voucherDate, num(r.fin), r.billNo || '', entered.map(e => +e.id)]) };
 }
-function enteredHTML(list) {
+function enteredHTML(list, label = 'Already entered') {
   const e = list[0];
-  return `<div class="notice bad entered"><b>Already entered.</b> SO No ${esc(e.soNo || '—')} · ${esc(e.work || '—')}
+  return `<div class="notice bad entered"><b>${label}.</b> SO No ${esc(e.soNo || '—')} · ${esc(e.work || '—')}
     <div class="table-wrap" style="margin-top:6px"><table class="data"><thead><tr><th class="nosort">ID</th><th class="nosort">SO No</th><th class="nosort">Voucher No</th><th class="nosort">Bill No</th><th class="nosort">Voucher date</th><th class="nosort num">Amount</th><th class="nosort">Remarks</th></tr></thead>
     <tbody>${list.slice(0, 5).map(x => `<tr><td>${esc(x.id)}</td><td>${esc(x.soNo || '—')}</td><td>${esc(x.voucherNo || '—')}${scanLink(x)}</td><td>${esc(x.billNo || '—')}</td><td class="nowrap">${fmtDate(x.voucherDate) || '—'}</td><td class="num">${inr(x.fin)}</td><td>${esc(x.remarks || '—')}</td></tr>`).join('')}</tbody></table></div>${list.length > 5 ? `and ${list.length - 5} more` : ''}</div>`;
 }
@@ -1928,7 +1934,7 @@ function openVoucherScan() {
       if (!(num(x.fin) > 0)) x.bad.push('Enter the amount');
       if (!x.date) x.bad.push('Enter the date');
       if (x.vEdit && x.vno && (DB.expenditure.some(e => +e.estimateId === +x.est && low(e.voucherNo) === low(x.vno)) || used[x.est]?.filter(v => low(v) === low(x.vno)).length > 1)) x.bad.push(`Voucher No ${x.vno} is already used for this SO No`);
-      x.dup = sameVouchers({ estimateId: x.est, soNo: es.soNo, work: es.name, voucherDate: x.date, fin: x.fin, billNo: x.bill }, scanNote(x.file));
+      x.dup = sameVouchers({ estimateId: x.est, itemId: x.item, division: es.division, soNo: es.soNo, work: es.name, voucherDate: x.date, fin: x.fin, billNo: x.bill }, scanNote(x.file));
       if (x.dup.entered.length && x.okKey !== x.dup.key) x.bad.push('Choose Cancel or Different voucher');
       const it = itemById(es, x.item); if (!it) x.bad.push('Choose the item of work');
       const e = excessOf(es, it, x.fin, estSpent(es.id) + (spent[x.est] || 0), it ? itemSpent(es, it) + (spentI[x.item] || 0) : 0);
@@ -1955,8 +1961,9 @@ const D = x.dup;
     if (D?.entered.length && x.okKey !== D.key) out.push(`${enteredHTML(D.entered)}<span class="actions"><button type="button" class="btn small" data-rm>Cancel</button><button type="button" class="btn small primary" data-diff>Different voucher</button></span>`);
     else if (D?.entered.length) out.push(`<span class="badge info">Different voucher</span> chosen by you; same details as ID ${esc(D.entered.map(e => e.id).slice(0, 5).join(', '))}`);
     else if (D?.other.length) out.push(`Same amount already entered on another date: ${D.other.slice(0, 3).map(e => `ID ${esc(e.id)} (${esc(e.voucherNo || 'no voucher no')}, ${fmtDate(e.voucherDate) || 'no date'})`).join('; ')}`);
+    if (D?.itemOther.length && !D.entered.length) out.push(`Same item of work and amount already entered under another SO No: ${D.itemOther.slice(0, 3).map(e => `ID ${esc(e.id)} (${esc(e.voucherNo || 'no voucher no')}, ${fmtDate(e.voucherDate) || 'no date'})`).join('; ')}`);
     if (D?.billOther.length) out.push(`Bill no ${esc(x.bill)} is already entered with another amount: ${D.billOther.slice(0, 3).map(e => `ID ${esc(e.id)} (${esc(e.voucherNo || 'no voucher no')}, ${inr(e.fin)})`).join('; ')}`);
-    if (x.st === 'ok' && !x.bill) out.push('No bill no could be read. Please type it, so that the same bill is found if it is uploaded again');
+    if (x.st === 'ok' && !x.bill) out.push('No bill no found on the scan. Leave it blank if there is no bill; duplicates are then found by SO No, item of work and amount');
     const twin = rows.slice(0, rows.indexOf(x)).find(y => isTwin(x, y));
     if (twin && !(D?.entered.length && x.okKey !== D.key)) out.push(`Same ${sameBill(asRec(x), asRec(twin)) ? 'bill no' : 'SO No, date'} and amount as ${esc(twin.file.name)} in this list. Untick one if it is the same voucher`);
     if (x.bad.length && (x.pick || x.st === 'ok')) out.push(`<span class="neg">${esc(x.bad.join('. '))}</span>`);
@@ -2001,7 +2008,7 @@ const D = x.dup;
         x.found = findEstimate(x.text, x.path, ests()); x.est = x.found.es?.id ?? null; readItem(x); x.fin = voucherAmount(x.text); x.bill = billNosIn(x.text); x.st = 'ok';
         x.pick = x.found.sure && num(x.fin) > 0;
         /* the same amount on another date may be the same voucher or, say, next month's wages: the user ticks it */
-        if (x.pick) { check(); x.pick = !x.bad.length && !x.dup?.other.length && !x.dup?.billOther.length && !rows.some(y => y !== x && y.pick && isTwin(x, y)); }
+        if (x.pick) { check(); x.pick = !x.bad.length && !x.dup?.other.length && !x.dup?.itemOther.length && !x.dup?.billOther.length && !rows.some(y => y !== x && y.pick && isTwin(x, y)); }
       } catch (e) { x.st = 'err'; x.err = e.message; if (e.stop) { stopped = e.message; rows.filter(r => r.st === 'wait').forEach(r => { r.st = 'err'; r.err = e.message; drawRow(r); }); } }
       if (!bg.isConnected) break;
       if (rows.includes(x)) drawRow(x); refresh();
