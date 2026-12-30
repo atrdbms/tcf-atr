@@ -226,7 +226,7 @@ table.items td{padding:4px}
 table.items input,table.items textarea{width:100%;font:inherit;font-size:13px;padding:5px 6px;border:1px solid var(--line);border-radius:5px;background:#fff;box-sizing:border-box}
 table.items textarea{min-height:34px;resize:vertical}
 table.items .w-item{min-width:240px}table.items .w-num{width:96px}table.items .w-sm{width:80px}
-table.vscan select{width:100%;font:inherit;font-size:13px;padding:5px 6px;border:1px solid var(--line);border-radius:5px;background:#fff}table.vscan .w-est{min-width:320px}table.vscan [data-k=vno],table.vscan [data-k=fin]{min-width:112px}table.vscan input[type=checkbox]{width:auto}table.vscan .v-file{min-width:120px;max-width:190px;overflow-wrap:anywhere}table.vimp select{display:block;width:100%;min-width:260px;max-width:420px;font:inherit;font-size:13px;padding:5px 6px;margin-top:4px;border:1px solid var(--line);border-radius:5px;background:#fff}table.vimp .help{font-size:11.5px;color:var(--muted)}table.vimp input[type=checkbox]{width:auto}table.vscan select+select{margin-top:4px}table.vscan .entered{margin:4px 0 6px;padding:6px 8px;font-size:12px}table.vscan .entered td,table.vscan .entered th{padding:4px 6px;font-size:12px;position:static}
+table.vscan select{width:100%;font:inherit;font-size:13px;padding:5px 6px;border:1px solid var(--line);border-radius:5px;background:#fff}table.vscan .w-est{min-width:320px}table.vscan [data-k=vno],table.vscan [data-k=bill],table.vscan [data-k=fin]{min-width:112px}table.vscan input[type=checkbox]{width:auto}table.vscan .v-file{min-width:120px;max-width:190px;overflow-wrap:anywhere}table.vimp select{display:block;width:100%;min-width:260px;max-width:420px;font:inherit;font-size:13px;padding:5px 6px;margin-top:4px;border:1px solid var(--line);border-radius:5px;background:#fff}table.vimp .help{font-size:11.5px;color:var(--muted)}table.vimp input[type=checkbox]{width:auto}table.vscan select+select{margin-top:4px}table.vscan .entered{margin:4px 0 6px;padding:6px 8px;font-size:12px}table.vscan .entered td,table.vscan .entered th{padding:4px 6px;font-size:12px;position:static}
 table.vscan .help{font-size:11.5px;color:var(--muted);margin-top:4px}
 nav.side a[hidden]{display:none!important}
 .login-box{background:var(--card);border-radius:var(--radius);box-shadow:var(--shadow);padding:24px 26px;width:100%;max-width:360px;display:flex;flex-direction:column;gap:10px;border-top:4px solid var(--gold)}
@@ -393,6 +393,7 @@ const FIELDS = {
     { k: 'work', h: 'Name of the work', aka: ['Name of the estimate', 'Estimate_Name', 'Estimate Name'], t: 'hidden' },
     { k: 'soNo', h: 'SO No', t: 'text', label: 'Sanction order (SO No)', full: 1 },
     { k: 'voucherNo', h: 'Voucher No', t: 'text' },
+    { k: 'billNo', h: 'Bill No', aka: ['Bill_No', 'Invoice No', 'Invoice_No'], t: 'text', label: 'Bill / invoice no', optional: 1, help: 'As printed on the bill. For more than one bill, put a comma between them. Used to find the same bill entered twice.' },
     { k: 'voucherDate', h: 'Voucher date', t: 'date' },
     { k: 'qty', h: 'Qty', t: 'num', label: 'Quantity (Qty)' },
     { k: 'fin', h: 'Fin', t: 'money', req: 1, label: 'Amount spent – Fin (₹)' },
@@ -650,12 +651,13 @@ function toSheetRow(t, r, forSheet, fs) {
     if (f.k === 'fin' && t === 'apo' && forSheet) return v === null || v === '' || v === undefined ? '' : 'Rs' + (num(v) / 1e5).toFixed(3);
     if (f.t === 'date') { if (!v) return ''; const [y, m, d] = v.split('-'); return forSheet ? `${+m}/${+d}/${y}` : v; }
     if (f.t === 'bool') return v ? 'TRUE' : 'FALSE';
+    if (f.k === 'billNo' && forSheet && v) return "'" + v;   /* kept as text: Google Sheets would turn bill no 3/12 into a date and 0045 into 45 */
     return v ?? '';
   });
 }
 /* Column order used for CSV / Google Sheets: the sheet's own order, extra link columns appended at the end */
 const SHEET_ORDER = {
-  expenditure: ['id', 'year', 'month', 'circle', 'district', 'division', 'range', 'component', 'activity', 'work', 'soNo', 'voucherNo', 'voucherDate', 'qty', 'fin', 'remarks', 'apoId', 'estimateId', 'itemId', 'item', 'scan', 'verified'],
+  expenditure: ['id', 'year', 'month', 'circle', 'district', 'division', 'range', 'component', 'activity', 'work', 'soNo', 'voucherNo', 'voucherDate', 'qty', 'fin', 'remarks', 'apoId', 'estimateId', 'itemId', 'item', 'scan', 'billNo', 'verified'],
   receipts: ['id', 'year', 'month', 'date', 'division', 'range', 'depositor', 'activity', 'mode', 'receiptNo', 'fin', 'remarks', 'revenueItemId', 'verified'],
   cheques: ['id', 'year', 'month', 'division', 'chequeNo', 'date', 'amount', 'reimbursement', 'schemeReimb', 'proceeding', 'verified'],
   estimates: ['id', 'division', 'range', 'soNo', 'date', 'name', 'component', 'item', 'fsrNo', 'unitCost', 'qty', 'phy', 'fin', 'remarks', 'year', 'apoStatus', 'pccfNo', 'pccfDate', 'pccfLink', 'enteredBy', 'ref', 'copy', 'verified'],
@@ -669,7 +671,7 @@ function rowsToRecords(t, rows) {
   if (!rows.length) return { recs: [], missing: [], has: [] };
   const head = rows[0].map(h => low(h));
   const idx = {}; const missing = [];
-  FIELDS[t].forEach(f => { const names = [f.h, ...(f.aka || [])].map(low); let i = head.findIndex(h => names.includes(h)); if (i < 0 && f.t === 'money') i = head.findIndex(h => names.includes(noRs(h))); if (i >= 0) idx[f.k] = i; else if (!['hidden', 'ro'].includes(f.t) && f.k !== 'apoId' && !['estimateId', 'itemId', 'revenueItemId'].includes(f.k)) missing.push(f.h); });
+  FIELDS[t].forEach(f => { const names = [f.h, ...(f.aka || [])].map(low); let i = head.findIndex(h => names.includes(h)); if (i < 0 && f.t === 'money') i = head.findIndex(h => names.includes(noRs(h))); if (i >= 0) idx[f.k] = i; else if (!['hidden', 'ro'].includes(f.t) && !f.optional && f.k !== 'apoId' && !['estimateId', 'itemId', 'revenueItemId'].includes(f.k)) missing.push(f.h); });
   const recs = rows.slice(1).map(r => {
     const o = {};
     FIELDS[t].forEach(f => {
@@ -760,7 +762,8 @@ function planImport(t, rows, fix, links = new Map()) {
   /* A misspelled name counts as the name it stands for, so a file is still recognised after its entries were corrected */
   const named = COMP_TABLES.includes(t) && nc.comps.length > 0, hasAct = FIELDS[t].some(f => f.k === 'activity');
   const canon = r => { const c = nc.canon(r); return hasAct ? c : { ...c, activity: r.activity }; };
-  const keyOf = r => impKey(t, named ? canon(r) : r);
+  const noBill = t === 'expenditure' && !has.includes('billNo');   /* a file without bill numbers is still recognised after they were entered on the site */
+  const keyOf = r => { const c = named ? canon(r) : r; return impKey(t, noBill ? { ...c, billNo: '' } : c); };
   const out = recs.map((r, i) => ({ r, typed: typed[i], key: keyOf(r), old: null, kind: '' }));
   /* 1. rows whose ID is already saved */
   out.forEach(x => {
@@ -782,6 +785,13 @@ function planImport(t, rows, fix, links = new Map()) {
     else if (x.kind === 'change') used.add(x.old);
     else x.kind = inFile.has(x.key) ? 'twin' : 'new';
     inFile.add(x.key);
+  });
+  /* 3. a new voucher with a bill no and amount that are already there is a likely repeat, even with another date or SO No */
+  if (t === 'expenditure') out.forEach((x, i) => {
+    if (x.kind !== 'new') return;
+    const hit = cur.find(r => sameBill(r, x.r));
+    if (hit) { x.old = hit; x.kind = 'saved'; x.byBill = true; }
+    else if (out.slice(0, i).some(y => sameBill(y.r, x.r))) { x.kind = 'twin'; x.byBill = true; }
   });
   return { t, rows, missing, has, out, noId, base: cur, fix, links, why, other };
 }
@@ -1023,14 +1033,14 @@ const MODS = {
     title: 'Expenditure', nav: 'Expenditure', n: '2',
     intro: 'Spending recorded against sanctioned estimates. Pick the estimate and the item of work, and the component, range and work name are filled in for you. A voucher above the balance of the item of work or of the estimate cannot be entered. Older entries stay linked to their APO work.',
     filters: ['year', 'division', 'range', 'component', 'month', 'link', 'names'],
-    search: ['work', 'item', 'activity', 'soNo', 'voucherNo', 'remarks', 'id'],
+    search: ['work', 'item', 'activity', 'soNo', 'voucherNo', 'billNo', 'remarks', 'id'],
     cols: [
       { k: 'id', h: 'ID', cls: 'nowrap' }, { k: 'year', h: 'Year', cls: 'nowrap' }, { k: 'month', h: 'Month', sortBy: r => monthIdx(r.month) },
       { k: 'division', h: 'Division' }, { k: 'range', h: 'Range' }, { k: 'component', h: 'Component', cls: 'mid' }, { k: 'activity', h: 'Activity', cls: 'mid' },
       { k: 'work', h: 'Name of the work', cls: 'wrap' },
       { k: 'item', h: 'Item of work', cls: 'wrap', render: r => esc(itemById(estById(r.estimateId), r.itemId)?.item || r.item || '') || '—' },
       { k: 'apoId', h: 'Linked to', render: r => { const e = estById(r.estimateId); if (e) return `<span class="badge ${isOutApo(e) ? 'warn' : 'ok'}" title="Estimate ${esc(e.id)} · ${esc(e.name)}${isOutApo(e) ? ' · Out of APO (PCCF approved)' : ''}">Est. ${esc(e.id)}${isOutApo(e) ? ' · PCCF' : ''}</span>`; return r.apoId && apoById(r.apoId) ? `<span class="badge ok" title="Linked to APO ${esc(r.apoId)}">APO ${esc(r.apoId)}</span>` : `<span class="badge bad">Not linked</span>`; } },
-      { k: 'soNo', h: 'SO No', cls: 'wrap' }, { k: 'voucherNo', h: 'Voucher No', render: r => esc(r.voucherNo || '') + scanLink(r) },
+      { k: 'soNo', h: 'SO No', cls: 'wrap' }, { k: 'voucherNo', h: 'Voucher No', render: r => esc(r.voucherNo || '') + scanLink(r) }, { k: 'billNo', h: 'Bill No' },
       { k: 'voucherDate', h: 'Voucher date', date: 1 }, { k: 'qty', h: 'Qty', numc: 1 }, { k: 'fin', h: 'Amount (Fin)', money: 1, sum: 1 },
     ],
     defaults: () => { const s = state('expenditure').f; const ay = uniq(DB.apo.map(a => a.year)).sort(); const cur = fyOf(todayISO()); return { year: cur, division: s.division || myDiv(), month: monthOf(todayISO()), voucherDate: todayISO(), circle: CFG.circle }; },
@@ -1590,9 +1600,9 @@ function openForm(t, existing) {
     if (Object.keys(errs).length) { rerender(); toast('Please fill the required fields.', true); return false; }
     const msg = m.validate?.(r);
     /* the same voucher entered a second time; an edit is checked only when the estimate, date or amount was changed */
-    if (t === 'expenditure' && !msg && !(existing && +existing.estimateId === +r.estimateId && existing.voucherDate === r.voucherDate && num(existing.fin) === num(r.fin))) {
+    if (t === 'expenditure' && !msg && !(existing && +existing.estimateId === +r.estimateId && existing.voucherDate === r.voucherDate && num(existing.fin) === num(r.fin) && String(existing.billNo || '') === String(r.billNo || ''))) {
       const d = sameVouchers(r);
-      if (d.entered.length && dupOk !== d.key) { modal('Already entered', `<p>A voucher with the same SO No, date, estimate and amount is already saved. This entry was <b>not saved</b>.</p>${enteredHTML(d.entered)}<p>If this is another voucher, press Different voucher to save it.</p>`, [{ label: 'Cancel' }, { label: 'Different voucher', cls: 'primary', onClick: () => { dupOk = d.key; if (save() !== false) bg.remove(); } }]); return false; }
+      if (d.entered.length && dupOk !== d.key) { modal('Already entered', `<p>A voucher with the same ${d.bill ? 'bill no and amount' : 'SO No, date, estimate and amount'} is already saved. This entry was <b>not saved</b>.</p>${enteredHTML(d.entered)}<p>If this is another voucher, press Different voucher to save it.</p>`, [{ label: 'Cancel' }, { label: 'Different voucher', cls: 'primary', onClick: () => { dupOk = d.key; if (save() !== false) bg.remove(); } }]); return false; }
     }
     const blk = !msg && m.block?.(r);
     if (blk) { modal(EXCESS, blk, [{ label: 'OK', cls: 'primary' }], 'sm'); return false; }
@@ -1787,21 +1797,78 @@ function voucherAmount(text) {
   const rs = [...s.matchAll(/(?:\bRs\.?|₹|\bINR)\s*:?\s*(\d[\d,]*(?:\.\d{1,2})?)|(\d[\d,]*(?:\.\d{1,2})?)\s*\/-/gi)].flatMap(m => figs(m[1] || m[2]));
   return after(/passed\s+for(?:\s+payment)?|net\s+(?:amount|payable|total)|pay(?:able)?\s+(?:rs|₹)|sum\s+of/gi, true) ?? after(/grand\s+total|\btotal\b/gi) ?? (rs.length ? Math.max(...rs) : null);
 }
-/* Saved expenditure for the same SO No, estimate and amount; entered = also the same voucher date (or the same scan), so probably the same voucher */
+/* ---------- Bill numbers and duplicate vouchers ---------- */
+/* The bills of a voucher in one spelling: "Bill No. INV/0045" = "inv-45" = "45". A comma, semicolon or & separates bills */
+const billKeys = v => uniq(String(v ?? '').toUpperCase().split(/[,;&\n]+/).map(b => (b.match(/[A-Z]+|\d+/g) || []).filter(w => !/^(BILL|INVOICE|INV|NO|NUMBER|CASH|MEMO)$/.test(w)).map(w => w.replace(/^0+(?=\d)/, '')).join('-')).filter(k => /\d/.test(k)));
+function billMeet(a, b) { const k = billKeys(a.billNo); return k.length > 0 && billKeys(b.billNo).some(x => k.includes(x)); }
+const sameAmt = (a, b) => num(a.fin) > 0 && Math.abs(num(a.fin) - num(b.fin)) < 0.005;
+const sameBill = (a, b) => sameAmt(a, b) && billMeet(a, b);
+/* The bill numbers printed on a scan, at most three; '' when none can be read */
+function billNosIn(text) {
+  const out = [];
+  for (const m of String(text || '').matchAll(/\b(?:bill|invoice|inv|cash\s*memo)\.?\s*(?:(?:number|num|no)s?\b|#)\.?\s*(?:(?:&|and)\s*(?:date|dt)\.?)?\s*[:.=#-]*\s*([A-Za-z]{0,6}[\/-]?\d[A-Za-z0-9\/-]*)/gi)) {
+    const b = m[1].replace(/[\/-]+$/, '');
+    if (/^\d{1,2}[\/-]\d{1,2}[\/-]\d{2,4}$/.test(b) || b.length > 24) continue;   /* a date */
+    if (!out.some(o => billKeys(o)[0] === billKeys(b)[0])) out.push(b);
+  }
+  return out.slice(0, 3).join(', ');
+}
+/* Groups of saved vouchers that may be the same payment entered twice. sure = very likely; the others only need a look.
+   Vouchers whose bill numbers are all known and all different are different bills, so they are not listed. */
+function findDuplicates(recs) {
+  const list = recs.filter(r => num(r.fin) > 0), item = r => itemById(estById(r.estimateId), r.itemId)?.item || r.item || r.activity || '';
+  const amt = r => num(r.fin).toFixed(2), so = r => r.estimateId ? 'E' + r.estimateId : compLetters(r.soNo) + '|' + compLetters(r.work), seen = new Set(), out = [];
+  const kinds = [
+    { k: 'bill', sure: 1, h: 'Same bill no and same amount', keys: r => billKeys(r.billNo).map(b => b + '|' + amt(r)) },
+    { k: 'entry', sure: 1, h: 'Same SO No, item of work, date and amount', keys: r => r.voucherDate && (r.estimateId || r.soNo) ? [[so(r), compLetters(item(r)), r.voucherDate, amt(r)].join('|')] : [], bills: 1 },
+    { k: 'billAmt', h: 'Same bill no, different amounts', keys: r => billKeys(r.billNo) },
+    { k: 'item', h: 'Same item of work and same amount, on another date or SO No', keys: r => compLetters(item(r)) ? [[r.division, compLetters(item(r)), amt(r)].join('|')] : [], bills: 1 },
+  ];
+  kinds.forEach(kd => {
+    const m = new Map(); list.forEach(r => kd.keys(r).forEach(k => { if (!m.has(k)) m.set(k, []); m.get(k).push(r); }));
+    [...m.values()].forEach(g => {
+      if (g.length < 2) return;
+      if (kd.bills) { g = g.filter(a => g.some(b => b !== a && (!billKeys(a.billNo).length || !billKeys(b.billNo).length || billMeet(a, b)))); if (g.length < 2) return; }
+      const ids = g.map(r => +r.id).sort((a, b) => a - b), id = ids.join(',');
+      /* a group already shown for a stronger reason is not repeated */
+      if (seen.has(id) || [...seen].some(s => { const o = s.split(',').map(Number); return ids.every(i => o.includes(i)); })) return;
+      seen.add(id); out.push({ ...kd, item, recs: g.slice().sort((a, b) => String(a.voucherDate).localeCompare(String(b.voucherDate)) || a.id - b.id), extra: sumBy(g, 'fin') - Math.max(...g.map(r => num(r.fin))) });
+    });
+  });
+  return out;
+}
+/* Expenditure page: lists possible duplicates of every year. Nothing is changed here */
+function openDuplicates() {
+  const T = 'Find duplicate vouchers', all = DB.expenditure, n = nf0.format;
+  if (!all.length) return modal(T, '<p>There are no saved vouchers to check.</p>', null, 'sm');
+  const gs = findDuplicates(all), noBill = all.filter(r => !billKeys(r.billNo).length).length;
+  const foot = noBill ? `<p class="hint">${n(noBill)} of ${n(all.length)} vouchers have no bill no, so they are compared by item of work, date and amount only.</p>` : '';
+  if (!gs.length) return modal(T, `<p>No duplicates found among ${n(all.length)} saved vouchers.</p>${foot}`, null, 'sm');
+  const sure = gs.filter(g => g.sure), look = gs.filter(g => !g.sure), MAX = 200;
+  const sect = (h, note, l) => l.length ? `<h4>${h} (${n(l.length)})</h4><p class="hint">${note}</p>${l.slice(0, MAX).map(g => `<div style="margin:0 0 14px"><b>${esc(g.h)}</b>
+    <div class="table-wrap"><table class="data"><thead><tr>${['ID', 'Division', 'SO No', 'Item of work', 'Voucher No', 'Bill No', 'Voucher date', 'Qty'].map(c => `<th class="nosort">${c}</th>`).join('')}<th class="nosort num">Amount</th><th class="nosort"></th></tr></thead><tbody>${g.recs.map(r => `<tr><td>${esc(r.id)}</td><td>${esc(r.division)}</td><td>${esc(r.soNo) || '—'}</td><td>${esc(g.item(r)) || '—'}</td><td class="nowrap">${esc(r.voucherNo) || '—'}${scanLink(r)}</td><td>${esc(r.billNo) || '—'}</td><td class="nowrap">${fmtDate(r.voucherDate) || '—'}</td><td>${r.qty === null || r.qty === undefined || r.qty === '' ? '—' : esc(r.qty)}</td><td class="num">${inr(r.fin)}</td><td><button class="btn small" data-dupview="${esc(r.id)}">View</button></td></tr>`).join('')}</tbody></table></div></div>`).join('')}${l.length > MAX ? `<p class="hint">First ${MAX} of ${n(l.length)} shown.</p>` : ''}` : '';
+  const bg = modal(T, `<p>All ${n(all.length)} saved vouchers of every year were compared. Nothing is changed or deleted here: open the scan (📄) or press View, and delete a repeated voucher from the Expenditure list.</p>
+    ${sect('Very likely the same voucher', `If each is a repeat, ${inr(sumBy(sure, 'extra'))} is entered twice.`, sure)}
+    ${sect('Please check', 'These can be genuine, such as monthly wages, or one bill paid in parts.', look)}${foot}`, null, 'wide');
+  $$('[data-dupview]', bg).forEach(b => b.onclick = () => { const r = DB.expenditure.find(x => String(x.id) === b.dataset.dupview); if (r) viewRecord('expenditure', r); else toast('This voucher is no longer saved.', true); });
+}
+/* Saved expenditure for the same SO No, estimate and amount; entered = also the same voucher date (or the same scan), so probably the same voucher.
+   The same bill no and amount counts as entered whatever the date, SO No or estimate. billOther = the same bill no with another amount */
 const scanNote = file => 'Scan: ' + file.name;
 function sameVouchers(r, scan) {
   const so = v => String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   const like = !(num(r.fin) > 0) ? [] : DB.expenditure.filter(e => +e.id !== +r.id && Math.abs(num(e.fin) - num(r.fin)) < 0.005 &&
     (e.estimateId && r.estimateId ? +e.estimateId === +r.estimateId : !!so(r.soNo) && so(e.soNo) === so(r.soNo) && (low(e.work) === low(r.work) || nameMatch(e.work, nameWords(r.work)) >= .5)));
   const hit = e => (!!r.voucherDate && e.voucherDate === r.voucherDate) || (!!scan && String(e.remarks || '').split(' | ').includes(scan));
-  const entered = like.filter(hit);
-  return { entered, other: like.filter(e => !hit(e)), key: JSON.stringify([r.estimateId, r.voucherDate, num(r.fin), entered.map(e => +e.id)]) };
+  const billed = DB.expenditure.filter(e => +e.id !== +r.id && billMeet(e, r)), bill = billed.filter(e => sameBill(e, r));
+  const entered = uniq([...bill, ...like.filter(hit)]);
+  return { entered, bill: bill.length > 0, other: like.filter(e => !entered.includes(e)), billOther: billed.filter(e => !entered.includes(e)), key: JSON.stringify([r.estimateId, r.voucherDate, num(r.fin), r.billNo || '', entered.map(e => +e.id)]) };
 }
 function enteredHTML(list) {
   const e = list[0];
   return `<div class="notice bad entered"><b>Already entered.</b> SO No ${esc(e.soNo || '—')} · ${esc(e.work || '—')}
-    <div class="table-wrap" style="margin-top:6px"><table class="data"><thead><tr><th class="nosort">ID</th><th class="nosort">Voucher No</th><th class="nosort">Voucher date</th><th class="nosort num">Amount</th><th class="nosort">Remarks</th></tr></thead>
-    <tbody>${list.slice(0, 5).map(x => `<tr><td>${esc(x.id)}</td><td>${esc(x.voucherNo || '—')}${scanLink(x)}</td><td class="nowrap">${fmtDate(x.voucherDate) || '—'}</td><td class="num">${inr(x.fin)}</td><td>${esc(x.remarks || '—')}</td></tr>`).join('')}</tbody></table></div>${list.length > 5 ? `and ${list.length - 5} more` : ''}</div>`;
+    <div class="table-wrap" style="margin-top:6px"><table class="data"><thead><tr><th class="nosort">ID</th><th class="nosort">SO No</th><th class="nosort">Voucher No</th><th class="nosort">Bill No</th><th class="nosort">Voucher date</th><th class="nosort num">Amount</th><th class="nosort">Remarks</th></tr></thead>
+    <tbody>${list.slice(0, 5).map(x => `<tr><td>${esc(x.id)}</td><td>${esc(x.soNo || '—')}</td><td>${esc(x.voucherNo || '—')}${scanLink(x)}</td><td>${esc(x.billNo || '—')}</td><td class="nowrap">${fmtDate(x.voucherDate) || '—'}</td><td class="num">${inr(x.fin)}</td><td>${esc(x.remarks || '—')}</td></tr>`).join('')}</tbody></table></div>${list.length > 5 ? `and ${list.length - 5} more` : ''}</div>`;
 }
 const SCAN_EXT = /\.(pdf|jpe?g|png|webp|gif|bmp|tiff?)$/i;
 /* Large photos are made smaller before sending, so reading is quicker */
@@ -1838,11 +1905,11 @@ function openVoucherScan() {
   const ests = () => estGroups().filter(isSanctioned).sort((a, b) => b.year.localeCompare(a.year) || a.division.localeCompare(b.division) || a.id - b.id);
   if (!ests().length) { modal('Upload scanned vouchers', `<div class="notice">No sanctioned estimates are entered yet. Each voucher is matched to an estimate by its SO No, so first add the estimates with their SO No on the <b>Estimates</b> page.</div>`, [{ label: 'Close' }, { label: 'Open Estimates', cls: 'primary', onClick: () => { location.hash = '#/estimates'; } }], 'sm'); return; }
   const rows = []; let seq = 0, running = 0, saving = false, sending = '', stopped = '';
-  const bg = modal('Upload scanned vouchers', `<div class="notice info"><b>Choose the scanned vouchers (PDF or photo), or a whole folder.</b> The SO No, estimate, item of work and amount are read from each scan and listed below. Nothing is saved until you press Save. One file should hold one voucher; for a file with more, press ＋ on its row. The scans of saved vouchers are kept in Google Drive.</div>
+  const bg = modal('Upload scanned vouchers', `<div class="notice info"><b>Choose the scanned vouchers (PDF or photo), or a whole folder.</b> The SO No, estimate, item of work, bill no and amount are read from each scan and listed below. Nothing is saved until you press Save. One file should hold one voucher; for a file with more, press ＋ on its row. The scans of saved vouchers are kept in Google Drive.</div>
     <div class="actions" style="margin-bottom:12px;align-items:center"><label class="btn primary">Choose scans<input type="file" accept=".pdf,image/*" multiple data-files hidden></label><label class="btn">Choose a folder<input type="file" webkitdirectory multiple data-folder hidden></label>
       <label class="help" style="display:flex;align-items:center;gap:6px">Date for all <input type="date" data-alldate value="${todayISO()}" style="padding:6px 8px;border:1px solid var(--line);border-radius:6px"></label><span class="help" data-prog role="status"></span></div>
-    <div class="table-wrap" data-list hidden style="max-height:60vh"><table class="data items vscan"><thead><tr><th class="nosort"><input type="checkbox" data-all aria-label="Tick all"></th><th class="nosort">Scan</th><th class="nosort w-est">Estimate (SO No) and item of work</th><th class="nosort">Voucher No</th><th class="nosort">Voucher date</th><th class="nosort num">Amount (₹)</th><th class="nosort"></th></tr></thead><tbody></tbody>
-    <tfoot><tr><td></td><td colspan="4" data-count></td><td class="num" data-total></td><td></td></tr></tfoot></table></div>`,
+    <div class="table-wrap" data-list hidden style="max-height:60vh"><table class="data items vscan"><thead><tr><th class="nosort"><input type="checkbox" data-all aria-label="Tick all"></th><th class="nosort">Scan</th><th class="nosort w-est">Estimate (SO No) and item of work</th><th class="nosort">Voucher No</th><th class="nosort">Bill No</th><th class="nosort">Voucher date</th><th class="nosort num">Amount (₹)</th><th class="nosort"></th></tr></thead><tbody></tbody>
+    <tfoot><tr><td></td><td colspan="5" data-count></td><td class="num" data-total></td><td></td></tr></tfoot></table></div>`,
     [{ label: 'Cancel' }, { label: 'Save', cls: 'primary', onClick: () => { save(); return false; } }], 'wide');
   const btn = $('footer .primary', bg), tb = $('tbody', bg);
   /* a click outside or the Esc key must not throw away a list that is being checked */
@@ -1861,7 +1928,7 @@ function openVoucherScan() {
       if (!(num(x.fin) > 0)) x.bad.push('Enter the amount');
       if (!x.date) x.bad.push('Enter the date');
       if (x.vEdit && x.vno && (DB.expenditure.some(e => +e.estimateId === +x.est && low(e.voucherNo) === low(x.vno)) || used[x.est]?.filter(v => low(v) === low(x.vno)).length > 1)) x.bad.push(`Voucher No ${x.vno} is already used for this SO No`);
-      x.dup = sameVouchers({ estimateId: x.est, soNo: es.soNo, work: es.name, voucherDate: x.date, fin: x.fin }, scanNote(x.file));
+      x.dup = sameVouchers({ estimateId: x.est, soNo: es.soNo, work: es.name, voucherDate: x.date, fin: x.fin, billNo: x.bill }, scanNote(x.file));
       if (x.dup.entered.length && x.okKey !== x.dup.key) x.bad.push('Choose Cancel or Different voucher');
       const it = itemById(es, x.item); if (!it) x.bad.push('Choose the item of work');
       const e = excessOf(es, it, x.fin, estSpent(es.id) + (spent[x.est] || 0), it ? itemSpent(es, it) + (spentI[x.item] || 0) : 0);
@@ -1869,6 +1936,8 @@ function openVoucherScan() {
       else if (x.pick) { spent[x.est] = (spent[x.est] || 0) + num(x.fin); if (it) spentI[x.item] = (spentI[x.item] || 0) + num(x.fin); }
     });
   }
+  /* two scans in this list that look like the same voucher */
+  const asRec = x => ({ fin: x.fin, billNo: x.bill }), isTwin = (x, y) => sameBill(asRec(x), asRec(y)) || (!!x.est && y.est === x.est && y.date === x.date && sameAmt(asRec(x), asRec(y)));
   function status(x) {
     if (x.st === 'wait') return '<span class="badge">Waiting</span>';
     if (x.st === 'read') return '<span class="badge info">Reading…</span>';
@@ -1886,8 +1955,10 @@ const D = x.dup;
     if (D?.entered.length && x.okKey !== D.key) out.push(`${enteredHTML(D.entered)}<span class="actions"><button type="button" class="btn small" data-rm>Cancel</button><button type="button" class="btn small primary" data-diff>Different voucher</button></span>`);
     else if (D?.entered.length) out.push(`<span class="badge info">Different voucher</span> chosen by you; same details as ID ${esc(D.entered.map(e => e.id).slice(0, 5).join(', '))}`);
     else if (D?.other.length) out.push(`Same amount already entered on another date: ${D.other.slice(0, 3).map(e => `ID ${esc(e.id)} (${esc(e.voucherNo || 'no voucher no')}, ${fmtDate(e.voucherDate) || 'no date'})`).join('; ')}`);
-    const twin = x.est && num(x.fin) > 0 && rows.slice(0, rows.indexOf(x)).find(y => y.est === x.est && y.date === x.date && num(y.fin) === num(x.fin));
-    if (twin && !(D?.entered.length && x.okKey !== D.key)) out.push(`Same SO No, date and amount as ${esc(twin.file.name)} in this list. Untick one if it is the same voucher`);
+    if (D?.billOther.length) out.push(`Bill no ${esc(x.bill)} is already entered with another amount: ${D.billOther.slice(0, 3).map(e => `ID ${esc(e.id)} (${esc(e.voucherNo || 'no voucher no')}, ${inr(e.fin)})`).join('; ')}`);
+    if (x.st === 'ok' && !x.bill) out.push('No bill no could be read. Please type it, so that the same bill is found if it is uploaded again');
+    const twin = rows.slice(0, rows.indexOf(x)).find(y => isTwin(x, y));
+    if (twin && !(D?.entered.length && x.okKey !== D.key)) out.push(`Same ${sameBill(asRec(x), asRec(twin)) ? 'bill no' : 'SO No, date'} and amount as ${esc(twin.file.name)} in this list. Untick one if it is the same voucher`);
     if (x.bad.length && (x.pick || x.st === 'ok')) out.push(`<span class="neg">${esc(x.bad.join('. '))}</span>`);
     return out.join('<br>');
   }
@@ -1899,7 +1970,7 @@ const D = x.dup;
     const busy = x.st === 'wait' || x.st === 'read', dis = busy ? ' disabled' : '';
     const tr = document.createElement('tr'); tr.dataset.id = x.id;
     tr.innerHTML = `<td><input type="checkbox" data-k="pick" aria-label="Save this voucher"${dis}></td><td class="v-file"><a href="${esc(x.url)}" target="_blank" rel="noopener" title="Open the scan">${esc(x.file.name)}</a></td>
-      <td><select data-k="est" aria-label="Estimate"${dis}>${busy ? '' : optsH(x.est)}</select><select data-k="item" aria-label="Item of work"${dis}>${busy ? '' : itemsH(x)}</select><div class="help" data-st></div></td><td><input data-k="vno" aria-label="Voucher No" value="${esc(x.vno)}"${dis}></td><td><input type="date" data-k="date" aria-label="Voucher date" value="${esc(x.date)}"${dis}></td>
+      <td><select data-k="est" aria-label="Estimate"${dis}>${busy ? '' : optsH(x.est)}</select><select data-k="item" aria-label="Item of work"${dis}>${busy ? '' : itemsH(x)}</select><div class="help" data-st></div></td><td><input data-k="vno" aria-label="Voucher No" value="${esc(x.vno)}"${dis}></td><td><input data-k="bill" aria-label="Bill No" value="${esc(x.bill)}"${dis}></td><td><input type="date" data-k="date" aria-label="Voucher date" value="${esc(x.date)}"${dis}></td>
       <td><input type="number" step="any" min="0" inputmode="decimal" data-k="fin" aria-label="Amount" value="${esc(x.fin ?? '')}"${dis}></td><td style="white-space:nowrap"><button type="button" class="btn small" data-copy title="Add another voucher from this scan" aria-label="Add another voucher from this scan"${dis}>＋</button> <button type="button" class="btn small" data-rm title="Remove from the list" aria-label="Remove from the list">✕</button></td>`;
     const old = $(`tr[data-id="${x.id}"]`, tb); if (old) old.replaceWith(tr); else tb.appendChild(tr);
   }
@@ -1927,10 +1998,10 @@ const D = x.dup;
       x.st = 'read'; refresh();
       try {
         x.text = await readVoucher(x.file);
-        x.found = findEstimate(x.text, x.path, ests()); x.est = x.found.es?.id ?? null; readItem(x); x.fin = voucherAmount(x.text); x.st = 'ok';
+        x.found = findEstimate(x.text, x.path, ests()); x.est = x.found.es?.id ?? null; readItem(x); x.fin = voucherAmount(x.text); x.bill = billNosIn(x.text); x.st = 'ok';
         x.pick = x.found.sure && num(x.fin) > 0;
         /* the same amount on another date may be the same voucher or, say, next month's wages: the user ticks it */
-        if (x.pick) { check(); x.pick = !x.bad.length && !x.dup?.other.length; }
+        if (x.pick) { check(); x.pick = !x.bad.length && !x.dup?.other.length && !x.dup?.billOther.length && !rows.some(y => y !== x && y.pick && isTwin(x, y)); }
       } catch (e) { x.st = 'err'; x.err = e.message; if (e.stop) { stopped = e.message; rows.filter(r => r.st === 'wait').forEach(r => { r.st = 'err'; r.err = e.message; drawRow(r); }); } }
       if (!bg.isConnected) break;
       if (rows.includes(x)) drawRow(x); refresh();
@@ -1938,7 +2009,7 @@ const D = x.dup;
     running--;
   }
   const start = () => { stopped = ''; for (let i = 0; i < 3; i++) work(); };
-  const mk = (file, o) => ({ id: ++seq, file, path: (file.webkitRelativePath || file.name), url: URL.createObjectURL(file), st: 'wait', est: null, item: null, vno: '', vEdit: false, date: $('[data-alldate]', bg).value || todayISO(), fin: null, pick: false, bad: [], ...o });
+  const mk = (file, o) => ({ id: ++seq, file, path: (file.webkitRelativePath || file.name), url: URL.createObjectURL(file), st: 'wait', est: null, item: null, vno: '', vEdit: false, bill: '', date: $('[data-alldate]', bg).value || todayISO(), fin: null, pick: false, bad: [], ...o });
   function addFiles(list) {
     const files = [...list], scans = files.filter(f => SCAN_EXT.test(f.name) || /^image\/|pdf$/.test(f.type)).sort((a, b) => (a.webkitRelativePath || a.name).localeCompare(b.webkitRelativePath || b.name, undefined, { numeric: true }));
     const fresh = scans.filter((f, i) => ![...rows.map(x => x.file), ...scans.slice(0, i)].some(o => o.name === f.name && o.size === f.size && o.lastModified === f.lastModified));
@@ -1956,6 +2027,7 @@ const D = x.dup;
     else if (k === 'est') { x.est = v ? +v : null; x.byHand = !!v; x.vEdit = false; readItem(x); $('[data-k=item]', e.target.closest('tr')).innerHTML = itemsH(x); }
     else if (k === 'item') { x.item = v ? +v : null; x.itemRead = false; }
     else if (k === 'vno') { x.vno = v.trim(); x.vEdit = !!x.vno; }
+    else if (k === 'bill') x.bill = v.trim();
     else if (k === 'fin') x.fin = v === '' ? null : num(v);
     else x.date = v;
     refresh();
@@ -1965,7 +2037,7 @@ const D = x.dup;
     if ('rm' in b.dataset) { rows.splice(rows.indexOf(x), 1); b.closest('tr').remove(); if (!rows.some(r => r.url === x.url)) URL.revokeObjectURL(x.url); refresh(); }
     else if ('diff' in b.dataset) { x.okKey = x.dup.key; x.pick = true; refresh(); }
     else if ('retry' in b.dataset) { x.st = 'wait'; drawRow(x); refresh(); start(); }
-    else if ('copy' in b.dataset) { const y = { ...x, id: ++seq, fin: null, vno: '', vEdit: false, pick: false, bad: [], okKey: '', kept: null }; rows.splice(rows.indexOf(x) + 1, 0, y); drawRow(y); b.closest('tr').after($(`tr[data-id="${y.id}"]`, tb)); refresh(); }
+    else if ('copy' in b.dataset) { const y = { ...x, id: ++seq, fin: null, vno: '', vEdit: false, bill: '', pick: false, bad: [], okKey: '', kept: null }; rows.splice(rows.indexOf(x) + 1, 0, y); drawRow(y); b.closest('tr').after($(`tr[data-id="${y.id}"]`, tb)); refresh(); }
   });
   /* The latest sheet data is loaded first, so record IDs and voucher numbers used on another computer are not repeated */
   async function latest() {
@@ -2011,7 +2083,7 @@ const D = x.dup;
     const recs = pick.map(x => {
       const es = estById(x.est);
       const r = Object.fromEntries(FIELDS.expenditure.map(f => [f.k, f.t === 'num' || LINK_T.includes(f.t) ? null : '']));
-      Object.assign(r, { id: id++, year: es.year, division: es.division, range: es.range, estimateId: +es.id, itemId: +x.item, month: monthOf(x.date), soNo: es.soNo, voucherNo: x.vno, voucherDate: x.date, fin: num(x.fin), remarks: scanNote(x.file), scan: kept(x) ? x.kept.url : '' });
+      Object.assign(r, { id: id++, year: es.year, division: es.division, range: es.range, estimateId: +es.id, itemId: +x.item, month: monthOf(x.date), soNo: es.soNo, voucherNo: x.vno, billNo: x.bill, voucherDate: x.date, fin: num(x.fin), remarks: scanNote(x.file), scan: kept(x) ? x.kept.url : '' });
       MODS.expenditure.hook(r, 'save'); return r;
     });
     DB.expenditure.push(...recs); rows.splice(0, rows.length, ...rows.filter(x => !x.pick));
@@ -2391,7 +2463,7 @@ function reviewImport(plan) {
     <dl class="kv"><dt>New, will be added</dt><dd data-addn>${n(add.length)}${sum(add)}</dd>${vch ? '<dt class="neg" data-exn hidden>Excess expenditure, will not be added</dt><dd class="neg" data-exn hidden></dd><dt data-uln hidden>No estimate or item of work, will not be added</dt><dd data-uln hidden></dd>' : ''}<dt>Already saved, will be skipped</dt><dd>${n(same.length + dup.filter(x => x.kind === 'saved').length)}</dd>
     ${dup.some(x => x.kind === 'twin') ? `<dt>Repeated inside the file, will be skipped</dt><dd>${n(dup.filter(x => x.kind === 'twin').length)}</dd>` : ''}${edited.length ? `<dt>Saved with other details, will not be changed</dt><dd>${n(edited.length)}</dd>` : ''}</dl>
     ${edited.length ? `<div class="notice">${n(edited.length)} ${edited.length > 1 ? 'rows have' : 'row has'} the ID of a saved entry but other details. To save these changes, <button type="button" class="btn small" data-edits>Check the changed entries</button></div>` : ''}
-    ${dup.length ? `<h4>Look like duplicates, not added${sum(dup)}</h4><p class="hint">${t === 'receipts' ? 'Same date, revenue item, amount and receipt no.' : 'Same details.'} If a row is really a separate entry, tick it to add it.</p>${table(dup, 'Same as', x => (x.kind === 'saved' ? `Saved entry ID ${esc(x.old.id)}` : 'Another row in this file') + vst(x), true)}` : ''}
+    ${dup.length ? `<h4>Look like duplicates, not added${sum(dup)}</h4><p class="hint">${t === 'receipts' ? 'Same date, revenue item, amount and receipt no.' : vch ? 'Same details, or the same bill no and amount.' : 'Same details.'} If a row is really a separate entry, tick it to add it.</p>${table(dup, 'Same as', x => (x.kind === 'saved' ? `Saved entry ID ${esc(x.old.id)}` : 'Another row in this file') + (x.byBill ? `<div class="help">Same bill no ${esc(x.r.billNo)} and amount</div>` : '') + vst(x), true)}` : ''}
     ${vch ? voucherTable() : add.length ? `<details style="margin-top:14px"><summary>Show the new entries</summary>${table(add.slice(0, 500))}${add.length > 500 ? `<p class="hint">First 500 of ${n(add.length)} shown.</p>` : ''}</details>` : ''}`;
   const ticked = bg => $$('[data-i]', bg).filter(c => c.checked).map(c => out[+c.dataset.i]);
   /* the new rows come first, then the ticked repeats */
@@ -2455,8 +2527,8 @@ function pageModule(key) {
     if (keepFocus) { const q = $('[data-q]', main); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
   };
   const head = () => `<div class="page-head"><div><h2>${esc(m.title)}</h2><p>${esc(m.intro || '')}</p></div>
-    <div class="actions"><button class="btn primary" data-new>＋ New ${esc(m.master ? m.nav.replace(/s$/, '') : 'entry')}</button>${key === 'expenditure' ? '<button class="btn gold" data-vscan>Upload scanned vouchers</button><button class="btn" data-compchk>Check spelling</button>' : ''}<button class="btn" data-exp>Export CSV</button>${can('imp') ? '<button class="btn" data-imp>Import CSV</button>' : ''}</div></div>`;
-  const bindHead = () => { $('[data-new]', main).onclick = () => openForm(t); $('[data-exp]', main).onclick = () => moduleExport(key, t); const vs = $('[data-vscan]', main); if (vs) vs.onclick = openVoucherScan; $$('[data-compchk]', main).forEach(b => b.onclick = openNameCheck); const im = $('[data-imp]', main); if (im) im.onclick = () => moduleImport(t); };
+    <div class="actions"><button class="btn primary" data-new>＋ New ${esc(m.master ? m.nav.replace(/s$/, '') : 'entry')}</button>${key === 'expenditure' ? '<button class="btn gold" data-vscan>Upload scanned vouchers</button><button class="btn" data-dupchk>Find duplicates</button><button class="btn" data-compchk>Check spelling</button>' : ''}<button class="btn" data-exp>Export CSV</button>${can('imp') ? '<button class="btn" data-imp>Import CSV</button>' : ''}</div></div>`;
+  const bindHead = () => { $('[data-new]', main).onclick = () => openForm(t); $('[data-exp]', main).onclick = () => moduleExport(key, t); const vs = $('[data-vscan]', main); if (vs) vs.onclick = openVoucherScan; $$('[data-compchk]', main).forEach(b => b.onclick = openNameCheck); const dc = $('[data-dupchk]', main); if (dc) dc.onclick = openDuplicates; const im = $('[data-imp]', main); if (im) im.onclick = () => moduleImport(t); };
   const bindTabs = () => $$('[data-tab]', main).forEach(b => b.onclick = () => { if (key === 'estimates') ST.estTab = b.dataset.tab; else ST.expTab = b.dataset.tab; draw(); });
   draw();
 }
